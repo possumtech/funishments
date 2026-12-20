@@ -37,14 +37,14 @@ Which statements match the passage?
 
 ### 3. Exact Input Card (`exact_input`)
 
-Include one `<input>` tag with `value` (or `data-answer`) listing one or more `/`-separated accepted answers. Normalization is case-insensitive and strips outer punctuation and leading English articles (`a`, `an`, `the`), and accepts `"Word/Digits"` forms such as `"Eight/8"`.
+Include one `<input>` tag with `value` (or `data-answer`) listing one or more `|`-separated accepted answers. Normalization is case-insensitive, strips outer punctuation and leading English articles (`a`, `an`, `the`), and accepts compound learner answers such as `"Eight/8"` or `"eight (8)"`.
 
 ```markdown
 ## Quick Check
 
 How many legs does an arachnid have?
 
-<input value="eight/8" placeholder="Enter count">
+<input value="eight|8" placeholder="Enter count">
 ```
 
 ### 4. Written Response Card (`open_input`)
