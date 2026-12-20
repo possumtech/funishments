@@ -1,0 +1,293 @@
+import { resolve } from "node:path";
+import { InputError } from "./errors.ts";
+
+export const ROBLOX_REDIRECT_PATH = "/redirect";
+
+export interface RobloxConfiguration {
+  readonly clientId: string;
+  readonly clientSecret: string;
+  readonly redirectUri: string;
+}
+
+export interface AgentConfiguration {
+  readonly subject: string;
+  readonly username: string;
+  readonly displayName: string;
+  readonly avatarUrl: string;
+  readonly sendIcon: string;
+}
+
+export interface PlurnkConfiguration {
+  readonly url: string;
+  readonly cwd: string;
+  readonly session: string;
+}
+
+export interface MediaConfiguration {
+  readonly chatMediaDir: string;
+  readonly skillsDir: string | null;
+}
+
+export interface RewardConfiguration {
+  readonly unit: string;
+  readonly dailyCap: number;
+  readonly tomorrowCap: number;
+}
+
+export interface LegalConfiguration {
+  readonly operatorName: string;
+  readonly contactEmail: string;
+}
+
+const AGENT_USERNAME_PATTERN = /^[a-z0-9][a-z0-9._-]{0,31}$/u;
+
+function required(environment: Record<string, string | undefined>, key: string): string {
+  const value = environment[key]?.trim();
+  if (!value) throw new InputError(`${key} is required.`);
+  return value;
+}
+
+function optional(environment: Record<string, string | undefined>, key: string): string | null {
+  const value = environment[key]?.trim();
+  return value ? value : null;
+}
+
+function parsePort(value: string | undefined): number {
+  const port = Number(value);
+  if (!Number.isSafeInteger(port) || port < 1 || port > 65_535) {
+    throw new InputError("FUNISHMENTS_PORT must be an integer between 1 and 65535.");
+  }
+  return port;
+}
+
+function parseBaseUrl(value: string, production: boolean): URL {
+  let url: URL;
+  try {
+    url = new URL(value);
+  } catch (error) {
+    throw new InputError("FUNISHMENTS_BASE_URL must be an absolute URL.", {
+      cause: error,
+    });
+  }
+  if (production && url.protocol !== "https:") {
+    throw new InputError("FUNISHMENTS_BASE_URL must use HTTPS in production.");
+  }
+  if (!production && url.protocol !== "http:" && url.protocol !== "https:") {
+    throw new InputError("FUNISHMENTS_BASE_URL must use HTTP or HTTPS.");
+  }
+  if (url.username || url.password || url.search || url.hash || url.pathname !== "/") {
+    throw new InputError("FUNISHMENTS_BASE_URL must contain only scheme and authority.");
+  }
+  return url;
+}
+
+function parseTimeZone(raw: string | null): string {
+  const timeZone = raw ?? "UTC";
+  try {
+    new Intl.DateTimeFormat("en-US", { timeZone });
+  } catch (error) {
+    throw new InputError("FUNISHMENTS_TIME_ZONE must be a valid IANA time zone.", {
+      cause: error,
+    });
+  }
+  return timeZone;
+}
+
+function parseSubjects(value: string): ReadonlySet<string> {
+  const subjects = [
+    ...new Set(
+      value
+        .split(",")
+        .map((subject) => subject.trim())
+        .filter(Boolean),
+    ),
+  ];
+  if (subjects.length === 0 || subjects.some((subject) => !/^\d+$/.test(subject))) {
+    throw new InputError(
+      "FUNISHMENTS_ROSTER_SUBJECTS must list one or more comma-separated Roblox user IDs.",
+    );
+  }
+  return new Set(subjects);
+}
+
+function parseNonNegativeCap(raw: string | null, fallback: number, key: string): number {
+  if (raw === null) return fallback;
+  const parsed = Number(raw);
+  if (!Number.isSafeInteger(parsed) || parsed < 0 || parsed > 100_000) {
+    throw new InputError(`${key} must be an integer between 0 and 100000.`);
+  }
+  return parsed;
+}
+
+function parseAgent(environment: Record<string, string | undefined>): AgentConfiguration {
+  const username = (
+    optional(environment, "FUNISHMENTS_AGENT_USERNAME") ?? "assistant"
+  ).toLowerCase();
+  if (!AGENT_USERNAME_PATTERN.test(username)) {
+    throw new InputError(
+      "FUNISHMENTS_AGENT_USERNAME must be 1-32 lowercase alphanumeric, '.', '_', or '-' characters.",
+    );
+  }
+  const displayName = optional(environment, "FUNISHMENTS_AGENT_NAME") ?? "Assistant";
+  if (displayName.length > 64) {
+    throw new InputError("FUNISHMENTS_AGENT_NAME must be 64 characters or fewer.");
+  }
+  const avatarUrl = optional(environment, "FUNISHMENTS_AGENT_AVATAR_URL") ?? "/agent.svg";
+  const sendIcon = optional(environment, "FUNISHMENTS_AGENT_SEND_ICON") ?? "↑";
+  if (sendIcon.length > 16) {
+    throw new InputError("FUNISHMENTS_AGENT_SEND_ICON must be 16 characters or fewer.");
+  }
+  return Object.freeze({
+    subject: `agent:${username}`,
+    username,
+    displayName,
+    avatarUrl,
+    sendIcon,
+  });
+}
+
+export default class Config {
+  readonly nodeEnv: "development" | "production" | "test";
+  readonly port: number;
+  readonly baseUrl: URL;
+  readonly dbPath: string;
+  readonly sessionSecret: string;
+  readonly timeZone: string;
+  readonly rosterSubjects: ReadonlySet<string>;
+  readonly roblox: RobloxConfiguration | null;
+  readonly agent: AgentConfiguration;
+  readonly plurnk: PlurnkConfiguration;
+  readonly media: MediaConfiguration;
+  readonly rewards: RewardConfiguration;
+  readonly legal: LegalConfiguration;
+  readonly testAuth: boolean;
+
+  private constructor(properties: {
+    nodeEnv: "development" | "production" | "test";
+    port: number;
+    baseUrl: URL;
+    dbPath: string;
+    sessionSecret: string;
+    timeZone: string;
+    rosterSubjects: ReadonlySet<string>;
+    roblox: RobloxConfiguration | null;
+    agent: AgentConfiguration;
+    plurnk: PlurnkConfiguration;
+    media: MediaConfiguration;
+    rewards: RewardConfiguration;
+    legal: LegalConfiguration;
+    testAuth: boolean;
+  }) {
+    this.nodeEnv = properties.nodeEnv;
+    this.port = properties.port;
+    this.baseUrl = properties.baseUrl;
+    this.dbPath = properties.dbPath;
+    this.sessionSecret = properties.sessionSecret;
+    this.timeZone = properties.timeZone;
+    this.rosterSubjects = properties.rosterSubjects;
+    this.roblox = properties.roblox;
+    this.agent = properties.agent;
+    this.plurnk = properties.plurnk;
+    this.media = properties.media;
+    this.rewards = properties.rewards;
+    this.legal = properties.legal;
+    this.testAuth = properties.testAuth;
+  }
+
+  static from(environment: Record<string, string | undefined>): Config {
+    const rawNodeEnv = environment.NODE_ENV || "development";
+    if (rawNodeEnv !== "development" && rawNodeEnv !== "production" && rawNodeEnv !== "test") {
+      throw new InputError("NODE_ENV must be development, production, or test.");
+    }
+    const production = rawNodeEnv === "production";
+    const testAuth = environment.FUNISHMENTS_TEST_AUTH === "1";
+    if (production && testAuth) {
+      throw new InputError("Built-in test authentication is forbidden in production.");
+    }
+
+    const baseUrl = parseBaseUrl(required(environment, "FUNISHMENTS_BASE_URL"), production);
+    const sessionSecret = required(environment, "FUNISHMENTS_SESSION_SECRET");
+    if (sessionSecret.length < 32) {
+      throw new InputError("FUNISHMENTS_SESSION_SECRET must contain at least 32 characters.");
+    }
+
+    let roblox: RobloxConfiguration | null = null;
+    if (!testAuth) {
+      roblox = {
+        clientId: required(environment, "ROBLOX_OAUTH_CLIENT_ID"),
+        clientSecret: required(environment, "ROBLOX_OAUTH_CLIENT_SECRET"),
+        redirectUri: new URL(ROBLOX_REDIRECT_PATH, baseUrl).href,
+      };
+    }
+
+    const agent = parseAgent(environment);
+    const plurnkUrl = optional(environment, "FUNISHMENTS_PLURNK_URL") ?? "http://127.0.0.1:1066";
+    try {
+      new URL(plurnkUrl);
+    } catch (error) {
+      throw new InputError("FUNISHMENTS_PLURNK_URL must be an absolute URL.", { cause: error });
+    }
+    const plurnkCwd = resolve(optional(environment, "FUNISHMENTS_PLURNK_CWD") ?? "agent");
+    const plurnkSession = optional(environment, "FUNISHMENTS_PLURNK_SESSION") ?? agent.username;
+    const chatMediaDir = resolve(
+      optional(environment, "FUNISHMENTS_CHAT_MEDIA_DIR") ?? resolve(plurnkCwd, "media"),
+    );
+    const rawSkillsDir = optional(environment, "FUNISHMENTS_SKILLS_DIR");
+    const skillsDir = rawSkillsDir ? resolve(rawSkillsDir) : null;
+
+    const rewardUnit = optional(environment, "FUNISHMENTS_REWARD_UNIT") ?? "points";
+    if (rewardUnit.length > 32) {
+      throw new InputError("FUNISHMENTS_REWARD_UNIT must be 32 characters or fewer.");
+    }
+    const dailyCap = parseNonNegativeCap(
+      optional(environment, "FUNISHMENTS_REWARD_DAILY_CAP"),
+      300,
+      "FUNISHMENTS_REWARD_DAILY_CAP",
+    );
+    const tomorrowCap = parseNonNegativeCap(
+      optional(environment, "FUNISHMENTS_REWARD_TOMORROW_CAP"),
+      150,
+      "FUNISHMENTS_REWARD_TOMORROW_CAP",
+    );
+    if (tomorrowCap > dailyCap) {
+      throw new InputError(
+        "FUNISHMENTS_REWARD_TOMORROW_CAP must not exceed FUNISHMENTS_REWARD_DAILY_CAP.",
+      );
+    }
+
+    const operatorName =
+      optional(environment, "FUNISHMENTS_OPERATOR_NAME") ?? "PossumTech Laboratories, LLC";
+    const contactEmail = optional(environment, "FUNISHMENTS_CONTACT_EMAIL") ?? "possumtech@pm.me";
+
+    return new Config({
+      nodeEnv: rawNodeEnv,
+      port: parsePort(environment.FUNISHMENTS_PORT),
+      baseUrl,
+      dbPath: required(environment, "FUNISHMENTS_DB_PATH"),
+      sessionSecret,
+      timeZone: parseTimeZone(optional(environment, "FUNISHMENTS_TIME_ZONE")),
+      rosterSubjects: parseSubjects(required(environment, "FUNISHMENTS_ROSTER_SUBJECTS")),
+      roblox,
+      agent,
+      plurnk: Object.freeze({
+        url: plurnkUrl,
+        cwd: plurnkCwd,
+        session: plurnkSession,
+      }),
+      media: Object.freeze({
+        chatMediaDir,
+        skillsDir,
+      }),
+      rewards: Object.freeze({
+        unit: rewardUnit,
+        dailyCap,
+        tomorrowCap,
+      }),
+      legal: Object.freeze({
+        operatorName,
+        contactEmail,
+      }),
+      testAuth,
+    });
+  }
+}

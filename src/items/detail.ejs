@@ -1,0 +1,22 @@
+<section id="item-detail" data-item-detail>
+  <article id="item-detail-card" data-item-detail-card>
+    <header id="item-detail-header" data-item-detail-header>
+      <h1>
+        <span id="item-detail-emoji" data-item-detail-emoji><%= item.emoji %></span>
+        <span><%= item.title %></span>
+      </h1>
+      <p id="item-detail-meta" data-item-detail-meta>Assigned by <%= item.assigner.displayName %></p>
+    </header>
+    <% if (item.note) { %>
+    <p id="item-detail-note" data-item-detail-note><%= item.note %></p>
+    <% } else { %>
+    <p id="item-detail-empty" data-item-detail-empty>No note yet.</p>
+    <% } %>
+    <div id="item-detail-actions" data-item-detail-actions>
+      <a id="item-detail-back" href="/" data-item-detail-back>Back</a>
+      <% if (item.canEdit) { %>
+      <a id="item-detail-edit" href="/items/<%= item.id %>/edit" data-item-detail-edit>Edit</a>
+      <% } %>
+    </div>
+  </article>
+</section>

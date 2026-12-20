@@ -1,0 +1,259 @@
+<%
+  const unitBase = ({ daily: 'day', weekly: 'week', monthly: 'month', yearly: 'year' })[recurrence.repeat] || 'day';
+  const repeatUnit = Number(recurrence.interval) === 1 ? unitBase : `${unitBase}s`;
+  const startParts = item.startsOn.split('-').map(Number);
+  const startMonth = startParts[1] || 1;
+  const startWeekday = ['SU', 'MO', 'TU', 'WE', 'TH', 'FR', 'SA'][new Date(Date.UTC(startParts[0], startMonth - 1, startParts[2])).getUTCDay()];
+  const selectedWeekdays = recurrence.weekdays.length > 0 ? recurrence.weekdays : [startWeekday];
+  const selectedMonthlyWeekday = recurrence.monthlyWeekday || startWeekday;
+  const selectedYearlyMode = recurrence.yearlyMode || 'date';
+  const selectedYearlyMonth = recurrence.yearlyMonth || startMonth;
+  const selectedYearlyOrdinal = recurrence.yearlyOrdinal ?? 1;
+  const selectedYearlyWeekday = recurrence.yearlyWeekday || startWeekday;
+  const selectedEndMode = recurrence.endMode || 'never';
+  const monthNames = [
+    'January', 'February', 'March', 'April', 'May', 'June',
+    'July', 'August', 'September', 'October', 'November', 'December',
+  ];
+%>
+<section id="item-editor" data-item-editor>
+  <form
+    id="item-form"
+    method="post"
+    action="<%= action %>"
+    data-item-form
+    data-network-mutation
+    data-repeat="<%= recurrence.repeat %>"
+    data-repeat-unit="<%= repeatUnit %>"
+    <% if (locals.recurrencePreview) { %>data-recurrence-preview="<%= recurrencePreview %>"<% } %>
+  >
+    <input type="hidden" name="_csrf" value="<%= csrfToken %>">
+
+    <fieldset data-identity-fields>
+      <div id="title-fields" data-title-fields>
+        <div id="emoji-field" data-emoji-field data-selected-emoji="<%= item.emoji %>">
+          <button
+            id="emoji-trigger"
+            type="button"
+            data-emoji-trigger
+            aria-label="Choose emoji"
+            aria-haspopup="dialog"
+          >
+            <span data-text="selected-emoji"><%= item.emoji %></span>
+          </button>
+          <input
+            type="hidden"
+            name="emoji"
+            value="<%= item.emoji %>"
+            data-bind="value:selected-emoji"
+          >
+          <dialog id="emoji-dialog" data-emoji-dialog aria-label="Choose emoji">
+            <article id="emoji-surface" data-emoji-surface>
+              <emoji-picker id="emoji-picker" data-emoji-picker data-source="/emoji-data.json"></emoji-picker>
+              <button id="emoji-close" type="button" data-emoji-close>Close</button>
+            </article>
+          </dialog>
+        </div>
+
+        <label id="title-field" data-title-field>
+          <span data-visually-hidden>Title</span>
+          <input
+            name="title"
+            value="<%= item.title %>"
+            maxlength="120"
+            placeholder="Funishment"
+            required
+            autofocus
+          >
+        </label>
+      </div>
+
+      <label>
+        <span>Assignee</span>
+        <select name="assignee_id" required>
+        <% members.forEach((candidate) => { %>
+          <option value="<%= candidate.id %>" <%= candidate.id === item.assigneeId ? 'selected' : '' %>><%= candidate.displayName %> (@<%= candidate.username %>)</option>
+        <% }); %>
+        </select>
+      </label>
+
+      <label>
+        <span>Assigned date</span>
+        <input type="date" name="starts_on" value="<%= item.startsOn %>" min="<%= minimumDate %>" required>
+      </label>
+
+      <label>
+        <span>Repeat</span>
+        <select name="repeat" data-repeat-select>
+          <option value="once" <%= recurrence.repeat === 'once' ? 'selected' : '' %>>Until done</option>
+          <option value="single-day" <%= recurrence.repeat === 'single-day' ? 'selected' : '' %>>That day only</option>
+          <option value="daily" <%= recurrence.repeat === 'daily' ? 'selected' : '' %>>Daily</option>
+          <option value="weekdays" <%= recurrence.repeat === 'weekdays' ? 'selected' : '' %>>Weekdays</option>
+          <option value="weekly" <%= recurrence.repeat === 'weekly' ? 'selected' : '' %>>Weekly</option>
+          <option value="monthly" <%= recurrence.repeat === 'monthly' ? 'selected' : '' %>>Monthly</option>
+          <option value="yearly" <%= recurrence.repeat === 'yearly' ? 'selected' : '' %>>Yearly</option>
+        </select>
+      </label>
+    </fieldset>
+
+    <fieldset id="recurrence-options" data-recurrence-options>
+      <legend>Recurrence options</legend>
+
+      <div id="interval-row" data-interval-row>
+        <label for="recurrence-interval">Repeat every</label>
+        <input id="recurrence-interval" type="number" name="interval" value="<%= recurrence.interval %>" min="1" max="366" required>
+        <span data-text="repeat-unit"><%= repeatUnit %></span>
+      </div>
+
+      <fieldset id="weekly-options" data-weekly-options>
+        <legend>On days</legend>
+        <label><input type="checkbox" name="weekdays" value="MO" <%= selectedWeekdays.includes('MO') ? 'checked' : '' %>><span>Mon</span></label>
+        <label><input type="checkbox" name="weekdays" value="TU" <%= selectedWeekdays.includes('TU') ? 'checked' : '' %>><span>Tue</span></label>
+        <label><input type="checkbox" name="weekdays" value="WE" <%= selectedWeekdays.includes('WE') ? 'checked' : '' %>><span>Wed</span></label>
+        <label><input type="checkbox" name="weekdays" value="TH" <%= selectedWeekdays.includes('TH') ? 'checked' : '' %>><span>Thu</span></label>
+        <label><input type="checkbox" name="weekdays" value="FR" <%= selectedWeekdays.includes('FR') ? 'checked' : '' %>><span>Fri</span></label>
+        <label><input type="checkbox" name="weekdays" value="SA" <%= selectedWeekdays.includes('SA') ? 'checked' : '' %>><span>Sat</span></label>
+        <label><input type="checkbox" name="weekdays" value="SU" <%= selectedWeekdays.includes('SU') ? 'checked' : '' %>><span>Sun</span></label>
+      </fieldset>
+
+      <fieldset id="monthly-options" data-monthly-options>
+        <legend>Monthly pattern</legend>
+        <div data-monthly-choice>
+          <label>
+            <input type="radio" name="monthly_mode" value="monthday" <%= (recurrence.monthlyMode || 'monthday') === 'monthday' ? 'checked' : '' %>>
+            <span>On date</span>
+          </label>
+          <input type="number" name="monthday" aria-label="Day of month" value="<%= recurrence.monthday || Number(item.startsOn.slice(-2)) %>" min="1" max="31">
+        </div>
+        <div data-monthly-choice>
+          <label>
+            <input type="radio" name="monthly_mode" value="weekday" <%= recurrence.monthlyMode === 'weekday' ? 'checked' : '' %>>
+            <span>On the</span>
+          </label>
+          <select name="ordinal" aria-label="Ordinal">
+            <option value="1" <%= recurrence.ordinal === 1 ? 'selected' : '' %>>First</option>
+            <option value="2" <%= recurrence.ordinal === 2 ? 'selected' : '' %>>Second</option>
+            <option value="3" <%= recurrence.ordinal === 3 ? 'selected' : '' %>>Third</option>
+            <option value="4" <%= recurrence.ordinal === 4 ? 'selected' : '' %>>Fourth</option>
+            <option value="-1" <%= recurrence.ordinal === -1 ? 'selected' : '' %>>Last</option>
+          </select>
+          <select name="monthly_weekday" aria-label="Weekday">
+            <option value="MO" <%= selectedMonthlyWeekday === 'MO' ? 'selected' : '' %>>Monday</option>
+            <option value="TU" <%= selectedMonthlyWeekday === 'TU' ? 'selected' : '' %>>Tuesday</option>
+            <option value="WE" <%= selectedMonthlyWeekday === 'WE' ? 'selected' : '' %>>Wednesday</option>
+            <option value="TH" <%= selectedMonthlyWeekday === 'TH' ? 'selected' : '' %>>Thursday</option>
+            <option value="FR" <%= selectedMonthlyWeekday === 'FR' ? 'selected' : '' %>>Friday</option>
+            <option value="SA" <%= selectedMonthlyWeekday === 'SA' ? 'selected' : '' %>>Saturday</option>
+            <option value="SU" <%= selectedMonthlyWeekday === 'SU' ? 'selected' : '' %>>Sunday</option>
+          </select>
+        </div>
+      </fieldset>
+
+      <fieldset id="yearly-options" data-yearly-options>
+        <legend>Yearly pattern</legend>
+        <div data-yearly-choice>
+          <label>
+            <input type="radio" name="yearly_mode" value="date" <%= selectedYearlyMode === 'date' ? 'checked' : '' %>>
+            <span>On assigned date</span>
+          </label>
+        </div>
+        <div data-yearly-choice>
+          <label>
+            <input type="radio" name="yearly_mode" value="weekday" <%= selectedYearlyMode === 'weekday' ? 'checked' : '' %>>
+            <span>On the</span>
+          </label>
+          <select name="yearly_ordinal" aria-label="Yearly ordinal">
+            <option value="1" <%= selectedYearlyOrdinal === 1 ? 'selected' : '' %>>First</option>
+            <option value="2" <%= selectedYearlyOrdinal === 2 ? 'selected' : '' %>>Second</option>
+            <option value="3" <%= selectedYearlyOrdinal === 3 ? 'selected' : '' %>>Third</option>
+            <option value="4" <%= selectedYearlyOrdinal === 4 ? 'selected' : '' %>>Fourth</option>
+            <option value="-1" <%= selectedYearlyOrdinal === -1 ? 'selected' : '' %>>Last</option>
+          </select>
+          <select name="yearly_weekday" aria-label="Yearly weekday">
+            <option value="MO" <%= selectedYearlyWeekday === 'MO' ? 'selected' : '' %>>Monday</option>
+            <option value="TU" <%= selectedYearlyWeekday === 'TU' ? 'selected' : '' %>>Tuesday</option>
+            <option value="WE" <%= selectedYearlyWeekday === 'WE' ? 'selected' : '' %>>Wednesday</option>
+            <option value="TH" <%= selectedYearlyWeekday === 'TH' ? 'selected' : '' %>>Thursday</option>
+            <option value="FR" <%= selectedYearlyWeekday === 'FR' ? 'selected' : '' %>>Friday</option>
+            <option value="SA" <%= selectedYearlyWeekday === 'SA' ? 'selected' : '' %>>Saturday</option>
+            <option value="SU" <%= selectedYearlyWeekday === 'SU' ? 'selected' : '' %>>Sunday</option>
+          </select>
+          <span>of</span>
+          <select name="yearly_month" aria-label="Yearly month">
+            <% monthNames.forEach((monthName, index) => { %>
+            <option value="<%= index + 1 %>" <%= selectedYearlyMonth === index + 1 ? 'selected' : '' %>><%= monthName %></option>
+            <% }); %>
+          </select>
+        </div>
+      </fieldset>
+
+      <fieldset id="end-options" data-end-options>
+        <legend>Ends</legend>
+        <div data-end-choice>
+          <label>
+            <input type="radio" name="end_mode" value="never" <%= selectedEndMode === 'never' ? 'checked' : '' %>>
+            <span>Never</span>
+          </label>
+        </div>
+        <div data-end-choice>
+          <label>
+            <input type="radio" name="end_mode" value="until" <%= selectedEndMode === 'until' ? 'checked' : '' %>>
+            <span>On date</span>
+          </label>
+          <input type="date" name="until" aria-label="End date" value="<%= recurrence.until || '' %>" min="<%= item.startsOn %>">
+        </div>
+        <div data-end-choice>
+          <label>
+            <input type="radio" name="end_mode" value="count" <%= selectedEndMode === 'count' ? 'checked' : '' %>>
+            <span>After</span>
+          </label>
+          <input type="number" name="count" aria-label="Occurrence count" value="<%= recurrence.count || 10 %>" min="1" max="999">
+          <span>times</span>
+        </div>
+      </fieldset>
+
+      <label id="sticky-option" data-sticky-option>
+        <input type="checkbox" name="sticky" value="1" <%= item.rrule !== null && item.sticky ? 'checked' : '' %>>
+        <span>Stay until done if missed</span>
+      </label>
+
+      <p id="recurrence-preview" data-recurrence-preview-text role="status" data-text="recurrence-preview"><%= locals.recurrencePreview || '' %></p>
+    </fieldset>
+
+    <label id="note-field" data-note-field>
+      <span>Note</span>
+      <textarea
+        name="note"
+        rows="2"
+        maxlength="1000"
+        placeholder="Optional context or reminder…"
+      ><%= item.note || '' %></textarea>
+    </label>
+
+    <footer id="editor-actions" data-editor-actions>
+      <a id="cancel-item" href="/" data-cancel-item>Cancel</a>
+      <button
+        type="submit"
+        data-save-item
+        data-bind="disabled:offline"
+      ><%= item.id ? 'Save' : 'Assign Funishment' %></button>
+    </footer>
+  </form>
+
+  <% if (deleteAction) { %>
+  <form id="delete-form" method="post" action="<%= deleteAction %>" data-delete-form data-network-mutation>
+    <input type="hidden" name="_csrf" value="<%= csrfToken %>">
+    <button id="delete-item" type="submit" data-delete-item data-bind="disabled:offline" aria-haspopup="dialog">Delete</button>
+    <dialog id="delete-dialog" data-delete-dialog aria-labelledby="delete-dialog-title">
+      <article id="delete-surface" data-delete-surface>
+        <h2 id="delete-dialog-title">Delete <%= item.title %>?</h2>
+        <p>This permanently removes this funishment and its completion history.</p>
+        <div id="delete-actions" data-editor-actions>
+          <button id="delete-cancel" type="button" data-delete-cancel>Cancel</button>
+          <button id="confirm-delete" type="submit" data-confirm-delete data-bind="disabled:offline">Delete</button>
+        </div>
+      </article>
+    </dialog>
+  </form>
+  <% } %>
+</section>

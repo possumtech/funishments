@@ -1,0 +1,25 @@
+<section id="signin" data-signin>
+  <h1>Funishments</h1>
+  <p>Your Funishments for today.</p>
+  <% if (testAuth) { %>
+  <nav aria-label="Test identities">
+    <ul>
+    <% rosterSubjects.forEach((subject) => { %>
+      <li>
+        <form method="get" action="/__test__/signin/<%= subject %>">
+          <button type="submit">Member <%= subject %></button>
+        </form>
+      </li>
+    <% }); %>
+    </ul>
+  </nav>
+  <% } else { %>
+  <a href="/auth/roblox" role="button" data-roblox-signin>Continue with Roblox</a>
+  <% } %>
+  <p id="legal-notice" data-legal-notice>
+    By continuing, you agree to the
+    <a href="/legal/index.html#terms">Terms of Service</a>
+    and acknowledge the
+    <a href="/legal/index.html#privacy">Privacy Policy</a>.
+  </p>
+</section>

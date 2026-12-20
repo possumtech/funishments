@@ -1,0 +1,20 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" role="img" aria-label="Books">
+  <rect width="512" height="512" rx="112" fill="#3374c5"/>
+  <g stroke="#17375e" stroke-width="12" stroke-linejoin="round">
+    <g transform="rotate(-4 256 365)">
+      <path d="M88 322h336v92H88c-24 0-38-18-38-46s14-46 38-46z" fill="#45a865"/>
+      <path d="M88 344h300v48H88c-11 0-17-9-17-24s6-24 17-24z" fill="#fff4d6"/>
+      <path d="M389 322h35v92h-35z" fill="#2f824b"/>
+    </g>
+    <g transform="rotate(3 256 270)">
+      <path d="M100 224h324c24 0 38 18 38 46s-14 46-38 46H100z" fill="#df5959"/>
+      <path d="M124 246h300c11 0 17 9 17 24s-6 24-17 24H124z" fill="#fff4d6"/>
+      <path d="M88 224h36v92H88z" fill="#ad3535"/>
+    </g>
+    <g transform="rotate(-3 256 172)">
+      <path d="M88 126h336v92H88c-24 0-38-18-38-46s14-46 38-46z" fill="#f2b846"/>
+      <path d="M88 148h300v48H88c-11 0-17-9-17-24s6-24 17-24z" fill="#fff4d6"/>
+      <path d="M389 126h35v92h-35z" fill="#c38320"/>
+    </g>
+  </g>
+</svg>

@@ -1,0 +1,379 @@
+<section id="today-view" data-today data-route="task">
+  <ol id="item-list" data-item-list aria-label="Funishments">
+  <% items.forEach((item) => { %>
+    <li data-item-row data-item-id="<%= item.id %>" data-status="<%= item.status %>">
+      <span data-visually-hidden>Assigned to <%= item.assignee.displayName %>. </span>
+      <img
+        data-avatar="assignee"
+        src="<%= item.assignee.avatarUrl || '/avatar.svg' %>"
+        alt=""
+        title="Assigned to <%= item.assignee.displayName %>"
+        width="52"
+        height="52"
+      >
+
+      <% if (item.hasPlay) { %>
+      <a
+        href="/play/<%= item.id %>"
+        data-play-task
+        data-item-title
+        title="Play <%= item.title %>"
+      >
+        <span data-visually-hidden><%= item.status.replace('-', ', ') %>. </span>
+        <span data-item-emoji><%= item.emoji %></span>
+        <span data-item-name><%= item.title %></span>
+      </a>
+      <% } else if (item.canComplete || item.canUncomplete) { %>
+      <form
+        method="post"
+        action="/items/<%= item.id %>/<%= item.canComplete ? 'complete' : 'uncomplete' %>"
+        data-complete-form
+        data-network-mutation
+      >
+        <input type="hidden" name="_csrf" value="<%= csrfToken %>">
+        <button
+          type="submit"
+          data-complete-item
+          data-item-title
+          data-bind="disabled:offline"
+          aria-label="<%= item.canComplete ? `Mark ${item.title} complete` : `Mark ${item.title} incomplete` %>"
+          title="<%= item.canComplete ? (item.submittedToday ? 'Approve submission' : 'Mark complete') : 'Mark incomplete' %>"
+        >
+          <span data-visually-hidden><%= item.status.replace('-', ', ') %>. </span>
+          <span data-item-emoji><%= item.emoji %></span>
+          <span data-item-name><%= item.title %></span>
+        </button>
+      </form>
+      <% } else if (item.canSubmit || item.canUnsubmit) { %>
+      <form
+        method="post"
+        action="/items/<%= item.id %>/<%= item.canSubmit ? 'submit' : 'unsubmit' %>"
+        data-submit-form
+        data-network-mutation
+      >
+        <input type="hidden" name="_csrf" value="<%= csrfToken %>">
+        <button
+          type="submit"
+          data-submit-item
+          data-item-title
+          data-bind="disabled:offline"
+          aria-label="<%= item.canSubmit ? `Submit ${item.title} for approval` : `Withdraw ${item.title} submission` %>"
+          title="<%= item.canSubmit ? 'Submit for approval' : 'Withdraw submission' %>"
+        >
+          <span data-visually-hidden><%= item.status.replace('-', ', ') %>. </span>
+          <span data-item-emoji><%= item.emoji %></span>
+          <span data-item-name><%= item.title %></span>
+        </button>
+      </form>
+      <% } else { %>
+      <p data-item-title>
+        <span data-visually-hidden><%= item.status.replace('-', ', ') %>. </span>
+        <span data-item-emoji><%= item.emoji %></span>
+        <span data-item-name><%= item.title %></span>
+      </p>
+      <% } %>
+
+      <span data-visually-hidden>Assigned by <%= item.assigner.displayName %>. </span>
+      <div data-item-trailing>
+        <% if (item.currentStreak > 0 && item.recurrence.repeat !== 'once' && item.recurrence.repeat !== 'single-day' && item.recurrence.count !== 1) { %>
+        <span
+          data-item-streak
+          aria-label="<%= item.currentStreak %>-day streak"
+          title="<%= item.currentStreak %>-day streak"
+        >🔥 <%= item.currentStreak %></span>
+        <% } %>
+        <% if (item.hasPlay) { %>
+        <a
+          href="/play/<%= item.id %>"
+          data-play-item
+          aria-label="Play <%= item.title %>"
+          title="Play"
+        >🕹️</a>
+        <% } %>
+        <% if (item.canEdit) { %>
+        <a
+          href="/items/<%= item.id %>/edit"
+          data-edit-item
+          aria-label="Edit <%= item.title %>"
+          title="Edit"
+        >📝</a>
+        <% } else if (item.note) { %>
+        <a
+          href="/items/<%= item.id %>"
+          data-view-note
+          aria-label="View note for <%= item.title %>"
+          title="View note"
+        >🗒️</a>
+        <% } %>
+        <img
+          data-avatar="assigner"
+          src="<%= item.assigner.avatarUrl || '/avatar.svg' %>"
+          alt=""
+          title="Assigned by <%= item.assigner.displayName %>"
+          width="52"
+          height="52"
+        >
+      </div>
+    </li>
+  <% }); %>
+  </ol>
+</section>
+<section
+  id="chat-view"
+  data-chat
+  data-route="chat"
+  aria-label="Chat"
+  data-last-message-id="<%= chat.messages.at(-1)?.id || '0' %>"
+  <% if (chat.nextCursor) { %>data-before-cursor="<%= chat.nextCursor %>"<% } %>
+  <% if (locals.chatUnavailable) { %>data-chat-unavailable="true"<% } %>
+>
+  <% const agentDisplayName = locals.agent ? agent.displayName : 'Assistant'; %>
+  <% const agentSendIcon = locals.agent ? agent.sendIcon : '↑'; %>
+  <% if (locals.chatUnavailable) { %>
+  <p id="chat-unavailable" data-chat-unavailable-notice role="status">Chat with <%= agentDisplayName %> is temporarily unavailable. Tasks and Play are still ready.</p>
+  <% } %>
+  <p id="chat-error" data-chat-error-notice role="alert" data-text="chat-error"></p>
+  <button id="chat-older" type="button" data-chat-older>Earlier messages</button>
+  <div id="chat-log" data-chat-log role="log" aria-label="Conversation">
+    <% chat.messages.forEach((message) => { %>
+    <article
+      data-chat-message
+      data-message-id="<%= message.id %>"
+      data-sender="<%= message.sender %>"
+    >
+      <div data-chat-body><%- message.html %></div>
+    </article>
+    <% }); %>
+  </div>
+  <template id="chat-message">
+    <article data-chat-message>
+      <div data-chat-body>
+        <p data-text="message-text"></p>
+      </div>
+    </article>
+  </template>
+  <form id="chat-form" method="post" action="/chat" data-chat-form data-network-mutation>
+    <input type="hidden" name="_csrf" value="<%= csrfToken %>">
+    <fieldset role="group">
+      <textarea
+        name="message"
+        rows="1"
+        aria-label="Message"
+        placeholder="Message…"
+        maxlength="2000"
+        required
+      ></textarea>
+      <button id="chat-send" type="submit" data-chat-send data-bind="disabled:chat-disabled" aria-label="Send" title="Send">
+        <span data-chat-send-icon aria-hidden="true"><%= agentSendIcon %></span>
+      </button>
+    </fieldset>
+  </form>
+</section>
+<section id="play-view" data-play data-route="play" aria-label="Play">
+  <% const availablePlayTasks = locals.playTasks || []; %>
+  <% const currentPlayTask = locals.activePlayTask || null; %>
+  <% const playAgentName = locals.agent ? agent.displayName : 'Assistant'; %>
+  <% if (!currentPlayTask || !currentPlayTask.play) { %>
+  <article id="play-empty" data-play-empty>
+    <h2>No Play activity right now</h2>
+    <p>Ask <%= playAgentName %> in <a href="/chat" data-route="chat">Chat</a> to create flashcards, a quiz, or a reading activity.</p>
+  </article>
+  <% } else { %>
+  <% if (availablePlayTasks.length > 1) { %>
+  <nav id="play-switcher" data-play-switcher aria-label="Play activities">
+    <% availablePlayTasks.forEach((candidate) => { %>
+    <a
+      href="/play/<%= candidate.id %>"
+      data-play-tab
+      <% if (candidate.id === currentPlayTask.id) { %>data-active="true" aria-current="page"<% } %>
+    >
+      <span><%= candidate.emoji %></span>
+      <span><%= candidate.title %></span>
+    </a>
+    <% }); %>
+  </nav>
+  <% } %>
+  <article id="play-deck" data-play-deck data-item-id="<%= currentPlayTask.id %>">
+    <header data-play-header>
+      <div data-play-heading>
+        <h2>
+          <span data-play-emoji><%= currentPlayTask.emoji %></span>
+          <span><%= currentPlayTask.title %></span>
+        </h2>
+      </div>
+      <% if (currentPlayTask.note) { %>
+      <p data-play-note><%= currentPlayTask.note %></p>
+      <% } %>
+      <div id="play-meta" data-play-meta>
+        <% if (!currentPlayTask.play.completed && currentPlayTask.play.activeCard) { %>
+        <span data-play-step>Card <%= currentPlayTask.play.activeCard.number %> of <%= currentPlayTask.play.totalCards %></span>
+        <% } else { %>
+        <span data-play-step>Completed (<%= currentPlayTask.play.totalCards %> / <%= currentPlayTask.play.totalCards %>)</span>
+        <% } %>
+        <% if (currentPlayTask.play.gradableCards > 0) { %>
+        <span data-play-score>Score: <%= currentPlayTask.play.firstTryScore %> / <%= currentPlayTask.play.gradableCards %></span>
+        <% } %>
+      </div>
+      <progress
+        data-play-progress
+        value="<%= currentPlayTask.play.completedCards %>"
+        max="<%= currentPlayTask.play.totalCards %>"
+      ></progress>
+    </header>
+
+    <% const previewCards = locals.activePlayPreview || []; %>
+    <% if (!currentPlayTask.canPlay) { %>
+    <div id="play-preview" data-play-preview>
+      <p data-play-preview-notice role="note">
+        <% if (currentPlayTask.assignee.id !== member.id) { %>
+        Read-only preview — assigned to <strong><%= currentPlayTask.assignee.displayName %></strong>.<% if (!currentPlayTask.occursToday) { %> Scheduled for a future day.<% } %>
+        <% } else { %>
+        Read-only preview — scheduled for a future day.
+        <% } %>
+      </p>
+      <ol data-play-preview-list>
+        <% previewCards.forEach((previewCard) => { %>
+        <li data-play-preview-card data-card-kind="<%= previewCard.kind %>">
+          <header data-play-preview-meta>
+            <span>Card <%= previewCard.number %> of <%= currentPlayTask.play.totalCards %></span>
+            <span><%= previewCard.solved ? '✓ Completed' : 'Pending' %></span>
+          </header>
+          <% if (previewCard.bodyHtml) { %>
+          <div data-chat-body data-play-body><%- previewCard.bodyHtml %></div>
+          <% } %>
+          <% if (previewCard.kind === 'choices') { %>
+          <ul data-play-preview-choices>
+            <% previewCard.choices.forEach((choice) => { %>
+            <li data-play-preview-choice data-correct="<%= choice.correct ? 'true' : 'false' %>">
+              <span aria-hidden="true"><%= choice.correct ? '✓' : '○' %></span>
+              <span><%- choice.labelHtml %></span>
+            </li>
+            <% }); %>
+          </ul>
+          <% } else if (previewCard.kind === 'exact_input' && previewCard.input) { %>
+          <p data-play-preview-expected>
+            Accepted answer: <strong><%= previewCard.input.acceptedAnswers.join(' / ') %></strong>
+          </p>
+          <% } else if (previewCard.kind === 'open_input' && previewCard.input) { %>
+          <p data-play-preview-expected>
+            Written response prompt: <em><%= previewCard.input.placeholder %></em>
+          </p>
+          <% } %>
+          <% if (previewCard.response) { %>
+          <blockquote data-play-preview-response>
+            <strong><%= currentPlayTask.assignee.displayName %>'s response:</strong> <%= previewCard.response %>
+          </blockquote>
+          <% } %>
+        </li>
+        <% }); %>
+      </ol>
+    </div>
+    <% } else if (!currentPlayTask.play.completed && currentPlayTask.play.activeCard) { %>
+    <% const card = currentPlayTask.play.activeCard; %>
+    <div id="play-card" data-play-card data-card-index="<%= card.index %>" data-card-kind="<%= card.kind %>">
+      <% if (card.referencePassage) { %>
+      <details id="play-reference" data-play-reference>
+        <summary>📖 Reread Card <%= card.referencePassage.cardNumber %>: <%= card.referencePassage.title %></summary>
+        <div data-chat-body><%- card.referencePassage.bodyHtml %></div>
+      </details>
+      <% } %>
+      <div id="play-body" data-chat-body data-play-body><%- card.bodyHtml %></div>
+      <% if (card.feedbackHtml) { %>
+      <div data-play-feedback <% if (card.coachReopened) { %>data-coach-feedback="true"<% } %> role="alert"><%- card.feedbackHtml %></div>
+      <% } %>
+      <form
+        id="play-form"
+        method="post"
+        action="/play/<%= currentPlayTask.id %>/attempt"
+        data-play-form
+        data-network-mutation
+      >
+        <input type="hidden" name="_csrf" value="<%= csrfToken %>">
+        <% if (card.kind === 'choices' && card.multiSelect) { %>
+        <fieldset id="play-multiselect" data-play-multiselect>
+          <legend>Select all that apply</legend>
+          <% card.choices.forEach((choice) => { %>
+          <label
+            data-play-choice
+            <% if (choice.attemptedWrong) { %>data-attempted="wrong"<% } %>
+          >
+            <input
+              type="checkbox"
+              name="submission"
+              value="<%= choice.index %>"
+              <% if (choice.checked) { %>checked<% } %>
+            >
+            <span><%- choice.labelHtml %></span>
+          </label>
+          <% }); %>
+          <button id="play-submit" type="submit" data-play-submit data-bind="disabled:offline">Check Selection</button>
+        </fieldset>
+        <% } else if (card.kind === 'choices') { %>
+        <div id="play-choices" data-play-choices>
+          <% card.choices.forEach((choice) => { %>
+          <button
+            type="submit"
+            name="submission"
+            value="<%= choice.index %>"
+            data-play-choice
+            data-bind="disabled:offline"
+            <% if (choice.attemptedWrong) { %>data-attempted="wrong"<% } %>
+          ><%- choice.labelHtml %></button>
+          <% }); %>
+        </div>
+        <% } else if (card.kind === 'exact_input' || card.kind === 'open_input') { %>
+        <div id="play-input" data-play-input>
+          <% if (card.input && card.input.kind === 'textarea') { %>
+          <textarea
+            name="submission"
+            rows="3"
+            aria-label="Your response"
+            placeholder="<%= card.input.placeholder %>"
+            maxlength="2000"
+            required
+          ><%= card.input.lastValue %></textarea>
+          <% } else { %>
+          <input
+            type="text"
+            name="submission"
+            value="<%= card.input ? card.input.lastValue : '' %>"
+            aria-label="Your answer"
+            placeholder="<%= card.input ? card.input.placeholder : 'Your answer…' %>"
+            maxlength="2000"
+            autocomplete="off"
+            required
+          >
+          <% } %>
+          <button id="play-submit" type="submit" data-play-submit data-bind="disabled:offline">Check Answer</button>
+        </div>
+        <% } else { %>
+        <input type="hidden" name="submission" value="continue">
+        <button id="play-submit" type="submit" data-play-submit data-bind="disabled:offline"><%= card.number === card.totalCards ? 'Finish' : 'Continue' %></button>
+        <% } %>
+      </form>
+    </div>
+    <% } else { %>
+    <div id="play-complete" data-play-complete>
+      <h3>🎉 Activity Complete!</h3>
+      <% if (currentPlayTask.play.gradableCards > 0) { %>
+      <p data-play-summary>First-try mastery: <strong><%= currentPlayTask.play.firstTryScore %> / <%= currentPlayTask.play.gradableCards %></strong></p>
+      <% } else { %>
+      <p data-play-summary>All <%= currentPlayTask.play.totalCards %> cards completed and submitted!</p>
+      <% } %>
+      <div id="play-actions" data-play-actions>
+        <form
+          method="post"
+          action="/play/<%= currentPlayTask.id %>/reset"
+          data-play-reset-form
+          data-network-mutation
+        >
+          <input type="hidden" name="_csrf" value="<%= csrfToken %>">
+          <button id="play-reset" type="submit" data-play-reset data-bind="disabled:offline">Play again</button>
+        </form>
+        <a id="play-chat-link" href="/chat" data-route="chat" data-play-chat-link>💬 Chat with <%= playAgentName %></a>
+      </div>
+    </div>
+    <% } %>
+  </article>
+  <% } %>
+</section>

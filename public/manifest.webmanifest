@@ -1,0 +1,40 @@
+{
+  "id": "/",
+  "name": "Funishments",
+  "short_name": "Funishments",
+  "description": "Self-hosted daily accountability, interactive Play decks, and coaching.",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "orientation": "any",
+  "background_color": "#f8fafc",
+  "theme_color": "#2563eb",
+  "icons": [
+    {
+      "src": "/icons/funishments-192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "/icons/funishments-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any maskable"
+    }
+  ],
+  "shortcuts": [
+    {
+      "name": "New Item",
+      "short_name": "New",
+      "url": "/items/new",
+      "icons": [
+        {
+          "src": "/icons/funishments-192.png",
+          "sizes": "192x192",
+          "type": "image/png"
+        }
+      ]
+    }
+  ]
+}

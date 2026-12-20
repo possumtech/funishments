@@ -1,0 +1,69 @@
+{
+  "name": "funishments",
+  "version": "0.1.0",
+  "license": "MIT",
+  "type": "module",
+  "description": "Self-hosted daily accountability, interactive Play decks, and per-member coaching over Roblox OIDC and Plurnk ACP.",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/possumtech/funishments.git"
+  },
+  "engines": {
+    "node": ">=26.0.0",
+    "npm": ">=11.1.0"
+  },
+  "scripts": {
+    "dev": "node --env-file-if-exists=.env.example --env-file-if-exists=.env --watch --watch-path=src --watch-path=public src/main.ts",
+    "build": "node bin/build.ts",
+    "prestart": "npm run build",
+    "start": "node --env-file-if-exists=.env.example --env-file-if-exists=.env src/main.ts",
+    "prestart:test": "npm run build",
+    "start:test": "NODE_ENV=test node --env-file-if-exists=.env.example --env-file-if-exists=.env --env-file-if-exists=.env.test src/main.ts",
+    "sql:types": "node node_modules/@possumtech/sqlrite/scripts/codegen.js migrations src",
+    "check:sql-boundary": "node bin/check-sql-boundary.ts",
+    "lint:types": "tsc --noEmit",
+    "lint:ts": "biome check bin src test --files-ignore-unknown=true",
+    "lint:js": "eslint .",
+    "lint:css": "stylelint \"{src,public}/**/*.css\"",
+    "lint:html": "otm-lint --check src public",
+    "lint": "npm run check:sql-boundary && npm run lint:types && npm run lint:ts && npm run lint:js && npm run lint:css && npm run lint:html",
+    "test:unit": "node --test 'src/**/*.test.ts'",
+    "test:intg": "node --test 'test/intg/**/*.test.ts'",
+    "test": "npm run test:unit && npm run test:intg",
+    "test:browser": "playwright test",
+    "test:nojs": "playwright test --config=playwright.config.nojs.js",
+    "check": "npm run sql:types && npm run lint && npm run build && npm test",
+    "verify": "npm run check && npm audit --omit=dev --audit-level=high && npm run test:browser && npm run test:nojs"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/server": "^2.6.0",
+    "@plurnk/plurnk-acp": "^13.0.0",
+    "@possumtech/sqlrite": "^7.0.0",
+    "beautiful-mermaid": "^1.1.3",
+    "ejs": "^7.0.2",
+    "emoji-picker-element": "^1.30.2",
+    "emoji-picker-element-data": "^1.9.0",
+    "express": "^5.2.1",
+    "express-session": "^1.19.0",
+    "katex": "^0.19.1",
+    "marked": "^18.4.2",
+    "on_the_money": "^0.22.0",
+    "openid-client": "^6.9.1",
+    "rrule": "^2.8.1",
+    "zod": "^4.6.7"
+  },
+  "devDependencies": {
+    "@biomejs/biome": "^2.6.11",
+    "@modelcontextprotocol/client": "^2.6.0",
+    "@playwright/test": "^1.66.1",
+    "@types/express": "^5.0.6",
+    "@types/express-session": "^1.18.2",
+    "@types/node": "^26.6.12",
+    "esbuild": "^0.28.2",
+    "eslint": "^10.17.0",
+    "eslint-plugin-no-unsanitized": "^4.1.5",
+    "stylelint": "^18.2.0",
+    "stylelint-config-standard": "^41.1.0",
+    "typescript": "^7.1.2"
+  }
+}

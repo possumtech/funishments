@@ -1,0 +1,63 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<meta name="theme-color" content="#2563eb">
+<meta name="description" content="Self-hosted daily accountability, interactive Play decks, and coaching.">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="Funishments">
+<meta name="apple-mobile-web-app-status-bar-style" content="default">
+<title><%= locals.title ? `${title} — Funishments` : "Funishments" %></title>
+<link rel="manifest" href="/manifest.webmanifest">
+<link rel="icon" href="/icons/funishments.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="/icons/funishments-180.png" sizes="180x180">
+<link rel="stylesheet" href="<%- asset('styles.css') %>">
+<script type="module" src="<%- asset('client.js') %>"></script>
+</head>
+<body data-offline="false"<% if (locals.agent) { %> data-agent-name="<%= agent.displayName %>"<% } %><% if (locals.page) { %> data-page="<%= page %>"<% } %>>
+<% if (locals.member) { %>
+<header data-account-header>
+  <nav aria-label="Funishments">
+    <span id="account-session" data-account-session>
+      <a
+        id="account-home"
+        href="/"
+        data-home
+        data-route="task"
+        data-account-member
+        aria-label="Tasks (Signed in as <%= member.displayName %>)"
+        title="Tasks — Signed in as <%= member.displayName %>"
+      >
+        <img
+          data-account-avatar
+          src="<%= member.avatarUrl || '/avatar.svg' %>"
+          alt=""
+          width="36"
+          height="36"
+        >
+        <span data-visually-hidden>Signed in as <%= member.displayName %></span>
+      </a>
+      <form method="post" action="/signout" data-network-mutation>
+        <input type="hidden" name="_csrf" value="<%= csrfToken %>">
+        <button id="signout-button" type="submit" data-signout data-bind="disabled:offline">Sign out</button>
+      </form>
+    </span>
+    <span id="mode-nav" data-mode-nav>
+      <a href="/chat" data-mode-link data-route="chat" aria-label="Chat" title="Chat">💬</a>
+      <a href="/play" data-mode-link data-route="play" aria-label="Play" title="Play">🕹️</a>
+    </span>
+    <span id="account-actions" data-account-actions>
+      <a id="new-item-link" href="/items/new" data-new-item>New</a>
+    </span>
+  </nav>
+</header>
+<p id="offline-notice" data-offline-notice role="status">Offline — showing saved Funishments. Changes need a connection.</p>
+<% } %>
+<main>
+  <%- include('../' + contentPath, locals) %>
+</main>
+</body>
+</html>

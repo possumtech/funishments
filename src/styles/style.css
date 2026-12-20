@@ -1,0 +1,592 @@
+@layer style {
+  :root {
+    --fun-ink: var(--otm-color);
+    --fun-heading-ink: var(--otm-heading-color);
+    --fun-muted-ink: var(--otm-muted-color);
+    --fun-accent-ink: var(--otm-primary);
+    --fun-surface: color-mix(in oklch, var(--otm-card-background-color) 96%, var(--otm-primary) 4%);
+    --fun-border: color-mix(in oklch, var(--otm-muted-border-color) 78%, var(--otm-primary) 22%);
+    --fun-danger-surface: color-mix(
+      in oklch,
+      var(--otm-card-background-color) 84%,
+      var(--otm-danger) 16%
+    );
+    --fun-danger-border: color-mix(
+      in oklch,
+      var(--otm-muted-border-color) 56%,
+      var(--otm-danger) 44%
+    );
+    --fun-submitted-surface: color-mix(
+      in oklch,
+      var(--otm-card-background-color) 78%,
+      oklch(74% 0.16 62deg) 22%
+    );
+    --fun-submitted-border: color-mix(
+      in oklch,
+      var(--otm-muted-border-color) 46%,
+      oklch(64% 0.17 55deg) 54%
+    );
+    --fun-success-surface: color-mix(
+      in oklch,
+      var(--otm-card-background-color) 80%,
+      var(--otm-valid-color) 20%
+    );
+    --fun-success-border: color-mix(
+      in oklch,
+      var(--otm-muted-border-color) 52%,
+      var(--otm-valid-color) 48%
+    );
+    --fun-inactive-surface: color-mix(
+      in oklch,
+      var(--otm-card-background-color) 86%,
+      var(--otm-muted-color) 14%
+    );
+    --fun-inactive-border: color-mix(
+      in oklch,
+      var(--otm-muted-border-color) 72%,
+      var(--otm-muted-color) 28%
+    );
+    --fun-shadow: 0 0.25rem 0.9rem rgb(15 23 42 / 8%);
+  }
+
+  body > header {
+    border-block-end: 1px solid var(--otm-muted-border-color);
+  }
+
+  #account-home {
+    border-radius: 50%;
+    text-decoration: none;
+  }
+
+  #account-home > img {
+    border: 2px solid var(--fun-border);
+    border-radius: 50%;
+    background:
+      url("/avatar.svg") center / cover no-repeat,
+      var(--otm-card-background-color);
+    color: transparent;
+    font-size: 0;
+  }
+
+  #mode-nav > a {
+    border: 2px solid transparent;
+    border-radius: 50%;
+    font-size: 1.35rem;
+    line-height: 1;
+    text-decoration: none;
+  }
+
+  #new-item-link {
+    border: 1px solid var(--otm-primary-background);
+    border-radius: var(--otm-border-radius);
+    background: var(--otm-primary-background);
+    color: var(--otm-primary-inverse);
+    font-weight: var(--otm-font-weight);
+    text-decoration: none;
+  }
+
+  #signout-button {
+    border-color: transparent;
+    background: transparent;
+    color: var(--otm-muted-color);
+    box-shadow: none;
+    font: inherit;
+    font-size: 0.875rem;
+  }
+
+  #legal-notice {
+    color: var(--otm-muted-color);
+    font-size: 0.82rem;
+  }
+
+  #offline-notice {
+    border: 1px solid var(--fun-inactive-border);
+    border-radius: 0.65rem;
+    background: var(--fun-inactive-surface);
+    color: var(--otm-muted-color);
+    font-size: 0.9rem;
+  }
+
+  #emoji-trigger {
+    border: 1px solid var(--fun-border);
+    border-radius: 0.75rem;
+    background: var(--fun-surface);
+    color: var(--otm-heading-color);
+    box-shadow: var(--fun-shadow);
+    cursor: pointer;
+    font-size: 1.8rem;
+  }
+
+  #emoji-dialog,
+  #delete-dialog {
+    border: 0;
+    background: transparent;
+    box-shadow: none;
+    backdrop-filter: none;
+  }
+
+  #emoji-surface,
+  #delete-surface {
+    border: 1px solid var(--fun-border);
+    border-radius: 1rem;
+    background: var(--otm-card-background-color);
+    box-shadow: var(--fun-shadow);
+  }
+
+  #delete-surface h2 {
+    font-size: 1.2rem;
+  }
+
+  #emoji-dialog::backdrop,
+  #delete-dialog::backdrop {
+    background: rgb(11 22 36 / 68%);
+    backdrop-filter: blur(0.2rem);
+  }
+
+  #emoji-picker {
+    --background: var(--otm-card-background-color);
+    --border-color: var(--fun-border);
+    --border-radius: 0.7rem;
+    --button-active-background: color-mix(in oklch, var(--otm-primary) 24%, transparent);
+    --button-hover-background: var(--fun-surface);
+    --indicator-color: var(--otm-primary);
+    --input-border-color: var(--fun-border);
+    --outline-color: var(--otm-focus-ring-color);
+  }
+
+  #recurrence-options {
+    border: 1px solid var(--fun-border);
+    border-radius: 0.8rem;
+  }
+
+  #recurrence-preview {
+    color: var(--otm-muted-color);
+    font-size: 0.875rem;
+  }
+
+  #delete-item {
+    border-color: var(--otm-danger-border);
+    background: transparent;
+    color: var(--otm-danger);
+  }
+
+  #confirm-delete {
+    border-color: var(--otm-danger);
+    background: var(--otm-danger);
+    color: var(--otm-danger-inverse);
+  }
+
+  #cancel-item,
+  #item-detail-back {
+    border: var(--otm-border-width) solid var(--otm-secondary-border);
+    border-radius: var(--otm-border-radius);
+    background: var(--otm-secondary-background);
+    color: var(--otm-secondary);
+    font-weight: var(--otm-font-weight);
+    text-decoration: none;
+  }
+
+  #item-detail-card {
+    border: 1px solid var(--fun-border);
+    border-radius: 1rem;
+    background: var(--fun-surface);
+    box-shadow: var(--fun-shadow);
+  }
+
+  #item-detail-header {
+    border-block-end: 0;
+    background: transparent;
+  }
+
+  #item-detail-header h1 {
+    font-size: clamp(1.15rem, 4vw, 1.4rem);
+  }
+
+  #item-detail-emoji {
+    font-size: 1.5rem;
+  }
+
+  #item-detail-meta,
+  #item-detail-empty {
+    color: var(--otm-muted-color);
+    font-size: 0.9rem;
+  }
+
+  #item-detail-note {
+    line-height: 1.5;
+  }
+
+  #item-detail-edit {
+    border: var(--otm-border-width) solid var(--otm-primary-background);
+    border-radius: var(--otm-border-radius);
+    background: var(--otm-primary-background);
+    color: var(--otm-primary-inverse);
+    font-weight: var(--otm-font-weight);
+    text-decoration: none;
+  }
+
+  #chat-older {
+    font-size: 0.875rem;
+  }
+
+  #chat-unavailable,
+  #chat-error {
+    border: 1px solid var(--fun-danger-border);
+    border-radius: 0.65rem;
+    background: var(--fun-danger-surface);
+    font-size: 0.9rem;
+  }
+
+  #chat-log > article {
+    border-radius: 1rem;
+    box-shadow: var(--fun-shadow);
+  }
+
+  #chat-send {
+    font-size: 1.35rem;
+  }
+
+  #play-empty,
+  #play-deck {
+    border: 1px solid var(--fun-border);
+    border-radius: 1rem;
+    background: var(--fun-surface);
+    box-shadow: var(--fun-shadow);
+  }
+
+  #play-switcher > a {
+    border: 1px solid var(--fun-border);
+    border-radius: 999px;
+    background: var(--otm-card-background-color);
+    color: var(--otm-heading-color);
+    font-size: 0.92rem;
+    font-weight: 600;
+    text-decoration: none;
+  }
+
+  #play-deck > header {
+    border-block-end: 0;
+    background: transparent;
+  }
+
+  #play-deck > header > div:first-child h2 {
+    font-size: clamp(1.1rem, 4vw, 1.35rem);
+  }
+
+  #play-deck > header > p {
+    color: var(--otm-muted-color);
+    font-size: 0.92rem;
+  }
+
+  #play-meta {
+    color: var(--otm-muted-color);
+    font-size: 0.9rem;
+    font-weight: 600;
+  }
+
+  #play-reference {
+    border: 1px solid var(--fun-border);
+    border-radius: 0.75rem;
+    background: var(--otm-card-background-color);
+  }
+
+  #play-reference > summary {
+    color: var(--otm-heading-color);
+    font-size: 0.95rem;
+    font-weight: 600;
+  }
+
+  #play-card > [role="alert"] {
+    border: 1px solid var(--fun-danger-border);
+    border-radius: 0.75rem;
+    background: var(--fun-danger-surface);
+    font-size: 0.95rem;
+  }
+
+  #play-multiselect {
+    border: 0;
+  }
+
+  #play-multiselect > legend {
+    color: var(--otm-muted-color);
+    font-size: 0.9rem;
+    font-weight: 600;
+  }
+
+  #play-choices > button,
+  #play-multiselect > label {
+    border: 1px solid var(--fun-border);
+    border-radius: 0.75rem;
+    background: var(--otm-card-background-color);
+    color: var(--otm-heading-color);
+    font-weight: 500;
+  }
+
+  #play-reset {
+    border-color: var(--otm-secondary-border);
+    background: var(--otm-secondary-background);
+    color: var(--otm-secondary);
+  }
+
+  #play-chat-link {
+    border: var(--otm-border-width) solid var(--otm-primary-background);
+    border-radius: var(--otm-border-radius);
+    background: var(--otm-primary-background);
+    color: var(--otm-primary-inverse);
+    font-weight: var(--otm-font-weight);
+    text-decoration: none;
+  }
+
+  #item-list > li {
+    border: 1px solid var(--fun-border);
+    border-radius: 1rem;
+    background: var(--fun-surface);
+    box-shadow: var(--fun-shadow);
+  }
+
+  #item-list > li > a,
+  #item-list > li > p,
+  #item-list > li > form > button {
+    color: inherit;
+    font-size: clamp(1rem, 4vw, 1.18rem);
+    font-weight: 500;
+    text-decoration: none;
+  }
+
+  #item-list > li > a,
+  #item-list > li > form > button {
+    border: 0;
+    border-radius: 0.65rem;
+    background: transparent;
+    box-shadow: none;
+    cursor: pointer;
+  }
+
+  #item-list > li > div > span {
+    border: 1px solid var(--fun-border);
+    border-radius: 999px;
+    background: var(--otm-card-background-color);
+    box-shadow: var(--fun-shadow);
+    font-size: 0.72rem;
+    font-weight: 700;
+    line-height: 1.15;
+  }
+
+  #item-list > li > div > a {
+    border-radius: 0.45rem;
+    color: var(--otm-color);
+    font-size: 1.35rem;
+    line-height: 1;
+    text-decoration: none;
+  }
+
+  #item-list > li > a > span:nth-last-child(2),
+  #item-list > li > p > span:nth-last-child(2),
+  #item-list > li > form > button > span:nth-last-child(2) {
+    font-size: 1.5rem;
+  }
+
+  #play-deck > header > div:first-child h2 > span:first-child {
+    font-size: 1.5rem;
+  }
+
+  #play-preview > p[role="note"] {
+    border: 1px solid var(--fun-inactive-border);
+    border-radius: 0.75rem;
+    background: var(--fun-inactive-surface);
+    font-size: 0.95rem;
+  }
+
+  #play-preview > ol > li {
+    border: 1px solid var(--fun-border);
+    border-radius: 0.85rem;
+    background: var(--otm-card-background-color);
+  }
+
+  #play-preview > ol > li > header {
+    color: var(--otm-muted-color);
+    font-size: 0.88rem;
+    font-weight: 600;
+  }
+
+  #play-preview > ol > li > ul > li {
+    border: 1px solid var(--fun-border);
+    border-radius: 0.65rem;
+    background: var(--fun-surface);
+  }
+
+  #play-preview > ol > li > p {
+    border: 1px solid var(--fun-inactive-border);
+    border-radius: 0.65rem;
+    background: var(--fun-inactive-surface);
+    font-size: 0.92rem;
+  }
+
+  #play-body :is(code, pre),
+  #chat-log > article > div :is(code, pre),
+  #play-preview > ol > li > div :is(code, pre) {
+    border-radius: 0.4rem;
+  }
+
+  #play-body blockquote,
+  #chat-log > article > div blockquote {
+    border-inline-start: 0.2rem solid var(--fun-border);
+  }
+
+  #play-preview > ol > li > blockquote {
+    border: 1px solid var(--fun-submitted-border);
+    border-radius: 0.65rem;
+    background: var(--fun-submitted-surface);
+    font-size: 0.95rem;
+  }
+
+  #play-preview > ol > li > div blockquote {
+    border-inline-start: 0.2rem solid var(--fun-border);
+  }
+
+  #play-body figure,
+  #play-body img {
+    border: 1px solid var(--fun-border);
+    border-radius: 0.65rem;
+    background: var(--otm-card-background-color);
+  }
+
+  #item-list > li > img {
+    border: 2px solid var(--fun-border);
+    border-radius: 50%;
+    background:
+      url("/avatar.svg") center / cover no-repeat,
+      var(--otm-card-background-color);
+    color: transparent;
+    font-size: 0;
+  }
+
+  #chat-log > article > div figure,
+  #chat-log > article > div img {
+    border: 1px solid var(--fun-border);
+    border-radius: 0.65rem;
+    background: var(--otm-card-background-color);
+  }
+
+  #item-list > li > div > img {
+    border: 2px solid var(--fun-border);
+    border-radius: 50%;
+    background:
+      url("/avatar.svg") center / cover no-repeat,
+      var(--otm-card-background-color);
+    color: transparent;
+    font-size: 0;
+  }
+
+  #play-preview > ol > li > div figure,
+  #play-preview > ol > li > div img {
+    border: 1px solid var(--fun-border);
+    border-radius: 0.65rem;
+    background: var(--otm-card-background-color);
+  }
+
+  #mode-nav > a:hover,
+  #mode-nav > a:focus-visible {
+    border-color: var(--fun-border);
+  }
+
+  #new-item-link:hover,
+  #new-item-link:focus-visible,
+  #item-detail-edit:hover,
+  #item-detail-edit:focus-visible {
+    border-color: var(--otm-primary-hover-background);
+    background: var(--otm-primary-hover-background);
+    color: var(--otm-primary-inverse);
+  }
+
+  #signout-button:hover,
+  #signout-button:focus-visible {
+    border-color: transparent;
+    background: transparent;
+    color: var(--otm-color);
+  }
+
+  #emoji-trigger:hover,
+  #emoji-trigger:focus-visible {
+    border-color: var(--otm-primary-background);
+    background: var(--fun-surface);
+    color: var(--otm-heading-color);
+  }
+
+  #delete-item:hover,
+  #delete-item:focus-visible {
+    border-color: var(--otm-danger);
+    background: var(--otm-danger-hover-background);
+    color: var(--otm-danger);
+  }
+
+  #confirm-delete:hover,
+  #confirm-delete:focus-visible {
+    border-color: var(--otm-danger);
+    background: color-mix(in oklch, var(--otm-danger) 88%, var(--otm-color));
+    color: var(--otm-danger-inverse);
+  }
+
+  #cancel-item:hover,
+  #cancel-item:focus-visible,
+  #item-detail-back:hover,
+  #item-detail-back:focus-visible {
+    border-color: var(--otm-secondary-hover-border);
+    background: var(--otm-secondary-hover-background);
+    color: var(--otm-secondary);
+    text-decoration: none;
+  }
+
+  #play-switcher > a:is(:hover, :active, :focus) {
+    border-color: var(--fun-border);
+    background: var(--otm-card-background-color);
+    color: var(--otm-heading-color);
+    text-decoration: none;
+  }
+
+  #play-choices > button:is(:hover, :active, :focus) {
+    border-color: var(--fun-border);
+    background: var(--otm-card-background-color);
+    color: var(--otm-heading-color);
+  }
+
+  #play-choices > button:hover,
+  #play-choices > button:focus-visible,
+  #play-multiselect > label:hover {
+    border-color: var(--otm-primary-background);
+  }
+
+  #play-reset:is(:hover, :active, :focus) {
+    border-color: var(--otm-secondary-hover-border);
+    background: var(--otm-secondary-hover-background);
+    color: var(--otm-secondary);
+  }
+
+  #item-list > li:has(> a:hover, > form > button:hover) {
+    border-color: var(--otm-primary-background);
+  }
+
+  #item-list > li:has(> a:focus-visible, > form > button:focus-visible) {
+    outline: var(--otm-outline-width) solid var(--otm-focus-ring-color);
+    outline-offset: var(--otm-outline-width);
+  }
+
+  #item-list > li > a:is(:hover, :active, :focus),
+  #item-list > li > form > button:is(:hover, :active, :focus) {
+    border: 0;
+    background: transparent;
+    color: inherit;
+    box-shadow: none;
+    text-decoration: none;
+  }
+
+  #item-list > li > a:focus-visible,
+  #item-list > li > form > button:focus-visible {
+    outline: 0;
+    box-shadow: none;
+  }
+
+  #item-list > li > div > a:hover {
+    background: color-mix(in oklch, var(--otm-primary) 16%, transparent);
+  }
+}

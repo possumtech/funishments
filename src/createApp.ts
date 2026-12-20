@@ -1,0 +1,624 @@
+import { resolve } from "node:path";
+import type SqlRite from "@possumtech/sqlrite";
+import express, {
+  type Express,
+  type NextFunction,
+  type Request,
+  type RequestHandler,
+  type Response,
+} from "express";
+import session from "express-session";
+import Auth from "./auth/Auth.ts";
+import { issueCsrf, requireCsrf } from "./auth/csrf.ts";
+import type IdentityProvider from "./auth/IdentityProvider.ts";
+import SqlriteSessionStore from "./auth/SqlriteSessionStore.ts";
+import type Config from "./Config.ts";
+import type ChatGateway from "./chat/ChatGateway.ts";
+import type { ChatMessage } from "./chat/ChatGateway.ts";
+import { readChatMediaFile } from "./chat/chatMedia.ts";
+import LoopbackChatGateway from "./chat/LoopbackChatGateway.ts";
+import { readSkillMediaFile } from "./chat/skillMedia.ts";
+import { AppError, AuthenticationError, NotFoundError } from "./errors.ts";
+import { randomEmoji } from "./items/Emoji.ts";
+import { parseItemForm, parseRecurrenceFields } from "./items/ItemForm.ts";
+import { createFunishmentsMcpHandler } from "./mcp/FunishmentsMcp.ts";
+import type Planner from "./planner/Planner.ts";
+import type { Member, Task } from "./planner/Planner.ts";
+import { buildPlayPreview } from "./play/PlayArtifact.ts";
+import Recurrence from "./recurrence/Recurrence.ts";
+import type { Asset } from "./web/assets.ts";
+import renderPage from "./web/renderPage.ts";
+
+const ROBLOX_CDN_SOURCE = "https://*.rbxcdn.com";
+const EMOJI_DATA_PATH = "/emoji-data.json";
+const EMOJI_DATA_FILE = resolve("node_modules/emoji-picker-element-data/en/emojibase/data.json");
+const LEGAL_DOCUMENT_PATH = "/legal/index.html";
+
+function routeId(value: string): number {
+  const id = Number(value);
+  if (!Number.isSafeInteger(id) || id < 1) throw new NotFoundError();
+  return id;
+}
+
+function member(response: Response): Member {
+  const current = response.locals.member as Member | undefined;
+  if (!current) throw new AuthenticationError();
+  return current;
+}
+
+function buildPlayCompletionMessage(task: Task): string {
+  const play = task.play;
+  const lines = [
+    `🕹️ **${task.assignee.displayName}** (@${task.assignee.username}) completed [${task.emoji} ${task.title}](/play/${task.id}) (task #${task.id})!`,
+  ];
+  if (play && play.gradableCards > 0) {
+    lines.push(
+      `- First-try score: **${play.firstTryScore} / ${play.gradableCards}** (${play.totalAttempts} total ${play.totalAttempts === 1 ? "attempt" : "attempts"})`,
+    );
+  }
+  if (task.currentStreak > 0 && Recurrence.isRepeating(task.recurrence)) {
+    lines.push(
+      `- Current streak: **🔥 ${task.currentStreak} ${task.currentStreak === 1 ? "day" : "days"}**`,
+    );
+  }
+  if (play) {
+    const readingTimings = play.cards
+      .filter((card) => card.kind === "reading" && card.dwellSeconds !== null)
+      .map((card) => `Card ${card.cardIndex + 1} (${card.dwellSeconds}s)`);
+    if (readingTimings.length > 0) {
+      lines.push(`- Reading time: ${readingTimings.join(", ")}`);
+    }
+    for (const card of play.cards) {
+      if ((card.kind === "open_input" || card.kind === "exact_input") && card.response) {
+        const timing = card.dwellSeconds !== null ? ` (${card.dwellSeconds}s)` : "";
+        lines.push(`- Card ${card.cardIndex + 1} response${timing}: "${card.response}"`);
+      } else if (card.kind === "choices" && card.attempts.length > 1) {
+        const tries = card.attempts
+          .map((attempt) =>
+            attempt.correct ? `${attempt.submission} ✓` : `${attempt.submission} ✗`,
+          )
+          .join(" → ");
+        lines.push(`- Card ${card.cardIndex + 1}: ${tries}`);
+      }
+    }
+  }
+  return lines.join("\n").slice(0, 2000);
+}
+
+function buildTaskSubmissionMessage(task: Task): string {
+  return `✋ **${task.assignee.displayName}** (@${task.assignee.username}) submitted **${task.emoji} ${task.title}** (task #${task.id}) for approval!`.slice(
+    0,
+    2000,
+  );
+}
+
+/**
+ * Wake the coaching agent only when an assignee acts on a task assigned by
+ * the agent. Human-assigned activity and human verification stay on the board.
+ */
+function isAgentAssigned(task: Task, agentSubject: string): boolean {
+  return task.assigner.subject === agentSubject;
+}
+
+async function dispatchChatTurn(
+  chatGateway: ChatGateway,
+  current: Member,
+  message: string,
+): Promise<void> {
+  const turnPromise = chatGateway.send(current, message);
+  turnPromise.catch((error) => {
+    console.error("Failed to dispatch completion to chat gateway:", error);
+  });
+  await Promise.race([
+    turnPromise.catch(() => undefined),
+    new Promise((resolveTimer) => setTimeout(resolveTimer, 250)),
+  ]);
+}
+
+function securityHeaders(nodeEnv: Config["nodeEnv"]): RequestHandler {
+  const production = nodeEnv === "production";
+  return (_request, response, next) => {
+    response.set({
+      "Content-Security-Policy": [
+        "default-src 'self'",
+        "style-src 'self' 'unsafe-inline'",
+        "script-src 'self'",
+        `img-src 'self' data: ${ROBLOX_CDN_SOURCE}`,
+        `connect-src 'self' ${ROBLOX_CDN_SOURCE}`,
+        "base-uri 'none'",
+        "form-action 'self'",
+        "frame-ancestors 'none'",
+      ].join("; "),
+      "Cross-Origin-Opener-Policy": "same-origin",
+      "Referrer-Policy": "no-referrer",
+      "X-Content-Type-Options": "nosniff",
+      "Permissions-Policy": "camera=(), microphone=(), geolocation=()",
+    });
+    if (production) {
+      response.set("Strict-Transport-Security", "max-age=31536000; includeSubDomains");
+    }
+    next();
+  };
+}
+
+export default function createApp({
+  asset,
+  chatGateway = new LoopbackChatGateway(),
+  chatMediaDir,
+  config,
+  db,
+  identityProvider,
+  planner,
+  skillsDir,
+}: {
+  asset: Asset;
+  chatGateway?: ChatGateway;
+  chatMediaDir?: string;
+  config: Config;
+  db: SqlRite;
+  identityProvider: IdentityProvider | null;
+  planner: Planner;
+  skillsDir?: string | null;
+}): { app: Express; sessionStore: SqlriteSessionStore } {
+  const app = express();
+  const production = config.nodeEnv === "production";
+  const cookieName = production ? "__Host-funishments" : "funishments.sid";
+  const sessionStore = new SqlriteSessionStore({ db });
+  const resolvedChatMediaDir = chatMediaDir ?? config.media.chatMediaDir;
+  const resolvedSkillsDir = skillsDir === undefined ? config.media.skillsDir : skillsDir;
+  planner.setRosterSubjects(config.rosterSubjects);
+
+  app.disable("x-powered-by");
+  app.set("trust proxy", "loopback");
+  app.set("view engine", "ejs");
+  app.set("views", "src");
+  app.locals.asset = asset;
+  app.locals.agent = config.agent;
+  app.locals.testAuth = config.testAuth;
+  app.locals.rosterSubjects = [...config.rosterSubjects];
+  app.use(securityHeaders(config.nodeEnv));
+
+  app.get(["/legal", "/legal/"], (_request, response) => {
+    response.redirect(308, LEGAL_DOCUMENT_PATH);
+  });
+  app.get(LEGAL_DOCUMENT_PATH, (_request, response) => {
+    response.set("Cache-Control", production ? "public, max-age=3600" : "no-cache");
+    response.render("legal/legal", {
+      canonicalUrl: new URL(LEGAL_DOCUMENT_PATH, config.baseUrl).href,
+      operatorName: config.legal.operatorName,
+      contactEmail: config.legal.contactEmail,
+    });
+  });
+
+  app.use(
+    "/assets",
+    express.static("dist/assets", {
+      index: false,
+      maxAge: production ? "1y" : 0,
+      immutable: production,
+    }),
+  );
+  app.use(
+    express.static("dist", {
+      index: false,
+      maxAge: production ? "1h" : 0,
+      setHeaders(response, path) {
+        if (!path.endsWith("service-worker.js")) return;
+        response.setHeader("Cache-Control", "no-cache");
+        response.setHeader("Service-Worker-Allowed", "/");
+      },
+    }),
+  );
+
+  app.get(EMOJI_DATA_PATH, (_request, response) => {
+    response.sendFile(EMOJI_DATA_FILE, {
+      cacheControl: true,
+      maxAge: production ? "1h" : 0,
+    });
+  });
+
+  app.get("/healthz", async (_request, response) => {
+    const row = await db.healthPing.get<{ ok: number }>();
+    if (row?.ok !== 1) throw new Error("Database health probe failed.");
+    response.set("Cache-Control", "no-store");
+    response.json({ status: "ok" });
+  });
+
+  app.all(
+    ["/mcp", "/mcp/"],
+    createFunishmentsMcpHandler({
+      chatMediaDir: resolvedChatMediaDir,
+      planner,
+      sessionSecret: config.sessionSecret,
+      skillsDir: resolvedSkillsDir,
+    }),
+  );
+
+  app.use(express.urlencoded({ extended: false, limit: "32kb" }));
+  app.use(
+    session({
+      name: cookieName,
+      secret: config.sessionSecret,
+      store: sessionStore,
+      resave: false,
+      saveUninitialized: false,
+      cookie: {
+        httpOnly: true,
+        sameSite: "lax",
+        secure: production,
+        path: "/",
+        maxAge: 1000 * 60 * 60 * 24 * 30,
+      },
+    }),
+  );
+  app.use(issueCsrf);
+  app.use((request, response, next) => {
+    if (request.method === "POST") return requireCsrf(request, response, next);
+    next();
+  });
+
+  const auth = new Auth({
+    baseUrl: config.baseUrl,
+    cookieName,
+    identityProvider,
+    planner,
+    renderPage,
+    rosterSubjects: config.rosterSubjects,
+    sessionSecret: config.sessionSecret,
+    testAuth: config.testAuth,
+  });
+  app.use(auth.router);
+
+  app.use(async (request, response, next) => {
+    if (!request.session.memberId) return next();
+    try {
+      response.locals.member = await planner.member(request.session.memberId);
+      next();
+    } catch (error) {
+      if (!(error instanceof NotFoundError)) return next(error);
+      delete request.session.memberId;
+      next();
+    }
+  });
+
+  const shellPages: Record<string, "task" | "chat" | "play"> = {
+    "/": "task",
+    "/chat": "chat",
+    "/play": "play",
+  };
+
+  async function renderShell(
+    request: Request,
+    response: Response,
+    page: "task" | "chat" | "play",
+    selectedPlayItemId: number | null = null,
+  ): Promise<void> {
+    const current = response.locals.member as Member | undefined;
+    if (!current) {
+      response.redirect(303, "/signin");
+      return;
+    }
+    const isTaskRefresh = request.get("X-Funishments-Refresh") === "1";
+    const before = typeof request.query.before === "string" ? request.query.before : null;
+    let chatUnavailable = false;
+    const [items, chat] = await Promise.all([
+      planner.today(current.id),
+      isTaskRefresh
+        ? Promise.resolve({ messages: [], nextCursor: null })
+        : chatGateway.history(current, { before }).catch((error: unknown) => {
+            chatUnavailable = true;
+            console.error("Failed to load chat history for shell:", error);
+            return { messages: [], nextCursor: null };
+          }),
+    ]);
+    const playTasks = items.filter((item) => item.hasPlay && item.occursToday);
+    let activePlayTask =
+      selectedPlayItemId !== null
+        ? (items.find((item) => item.id === selectedPlayItemId && item.hasPlay) ?? null)
+        : null;
+    if (selectedPlayItemId !== null && !activePlayTask) {
+      activePlayTask = await planner.getPlayTask(current.id, selectedPlayItemId);
+    }
+    if (!activePlayTask) {
+      activePlayTask =
+        playTasks.find((item) => item.canPlay && !item.verifiedToday) ??
+        playTasks.find((item) => item.canPlay) ??
+        playTasks.find((item) => !item.verifiedToday) ??
+        playTasks[0] ??
+        items.find((item) => item.hasPlay) ??
+        null;
+    }
+    const activePlayPreview =
+      activePlayTask && !activePlayTask.canPlay && activePlayTask.content && activePlayTask.play
+        ? buildPlayPreview(activePlayTask.content, activePlayTask.play)
+        : null;
+    if (page === "play" && activePlayTask?.canPlay && activePlayTask.play?.activeCard) {
+      await planner.recordPlayCardView(current.id, activePlayTask.id);
+    }
+    renderPage(response, "today/today", {
+      items,
+      chat,
+      chatUnavailable,
+      playTasks,
+      activePlayTask,
+      activePlayPreview,
+      page,
+    });
+  }
+
+  app.get(["/", "/chat", "/play"], async (request, response) => {
+    const queryItemId =
+      request.path === "/play" && typeof request.query.item === "string"
+        ? routeId(request.query.item)
+        : null;
+    await renderShell(request, response, shellPages[request.path] ?? "task", queryItemId);
+  });
+
+  app.get("/play/:itemId", async (request, response) => {
+    await renderShell(request, response, "play", routeId(request.params.itemId));
+  });
+
+  app.post("/play/:itemId/attempt", async (request, response) => {
+    const current = member(response);
+    const itemId = routeId(request.params.itemId);
+    const beforeTask = await planner.getPlayTask(current.id, itemId);
+    const wasVerified = beforeTask.verifiedToday;
+    const updated = await planner.submitPlayAttempt(current.id, itemId, request.body?.submission);
+    if (
+      isAgentAssigned(updated, config.agent.subject) &&
+      !wasVerified &&
+      updated.verifiedToday &&
+      updated.play?.completed
+    ) {
+      await dispatchChatTurn(chatGateway, current, buildPlayCompletionMessage(updated));
+    }
+    response.redirect(303, `/play/${itemId}`);
+  });
+
+  app.post("/play/:itemId/reset", async (request, response) => {
+    const current = member(response);
+    const itemId = routeId(request.params.itemId);
+    await planner.resetPlay(current.id, itemId);
+    response.redirect(303, `/play/${itemId}`);
+  });
+
+  app.get("/chat/messages", async (request, response) => {
+    const current = member(response);
+    const after = typeof request.query.after === "string" ? request.query.after : null;
+    const before = typeof request.query.before === "string" ? request.query.before : null;
+    response.set("Cache-Control", "no-store, private");
+    response.json(await chatGateway.history(current, { after, before }));
+  });
+
+  app.get("/chat/media/:filename", async (request, response) => {
+    member(response);
+    const file = await readChatMediaFile(request.params.filename, resolvedChatMediaDir);
+    response.set({
+      "Cache-Control": "private, max-age=3600",
+      "Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'; sandbox",
+      "Content-Type": file.contentType,
+      "X-Content-Type-Options": "nosniff",
+    });
+    response.send(file.bytes);
+  });
+
+  app.get("/skills/media/:skill/*mediaPath", async (request, response) => {
+    member(response);
+    const file = await readSkillMediaFile(
+      request.params.skill,
+      request.params.mediaPath,
+      resolvedSkillsDir,
+    );
+    response.set({
+      "Cache-Control": "private, max-age=86400",
+      "Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'; sandbox",
+      "Content-Type": file.contentType,
+      "X-Content-Type-Options": "nosniff",
+    });
+    response.send(file.bytes);
+  });
+
+  app.get("/chat/stream", async (request, response) => {
+    const current = member(response);
+    const after =
+      request.get("Last-Event-ID")?.trim() ||
+      (typeof request.query.after === "string" ? request.query.after.trim() : null);
+    response.set({
+      "Cache-Control": "no-cache, no-store, no-transform, private",
+      "Content-Type": "text/event-stream; charset=utf-8",
+      Connection: "keep-alive",
+      "X-Accel-Buffering": "no",
+    });
+    response.flushHeaders();
+    response.write("retry: 2000\n: connected\n\n");
+    const writeMessage = (message: ChatMessage): void => {
+      if (!response.writableEnded) {
+        response.write(`id: ${message.id}\nevent: message\ndata: ${JSON.stringify(message)}\n\n`);
+      }
+    };
+    const unsubscribe = chatGateway.subscribe(current, writeMessage);
+    const heartbeat = setInterval(() => {
+      if (!response.writableEnded) response.write(": heartbeat\n\n");
+    }, 20_000);
+    heartbeat.unref();
+    request.on("close", () => {
+      clearInterval(heartbeat);
+      unsubscribe();
+    });
+    if (after) {
+      const replay = await chatGateway.history(current, { after });
+      for (const message of replay.messages) {
+        writeMessage(message);
+      }
+    }
+  });
+
+  app.post("/chat", async (request, response) => {
+    const current = member(response);
+    const after = typeof request.body?.after === "string" ? request.body.after.trim() : null;
+    const turn = await chatGateway.send(current, request.body?.message);
+    if (request.accepts(["html", "json"]) === "json") {
+      const messages = after
+        ? (await chatGateway.history(current, { after })).messages
+        : [turn.memberMessage, turn.avatarMessage];
+      response.status(201).json({ ...turn, messages });
+      return;
+    }
+    response.redirect(303, "/chat");
+  });
+
+  app.get("/items/recurrence-preview", (request, response) => {
+    member(response);
+    response.set("Cache-Control", "no-store, private");
+    const { startsOn, recurrence } = parseRecurrenceFields(request.query);
+    const rrule = Recurrence.build(recurrence, startsOn);
+    response.json(Recurrence.preview({ startsOn, rrule }, startsOn, 3));
+  });
+
+  app.get("/items/new", async (_request, response) => {
+    const current = member(response);
+    const startsOn = planner.todayDate;
+    const emoji = randomEmoji();
+    renderPage(response, "items/form", {
+      title: "New funishment",
+      action: "/items",
+      deleteAction: null,
+      members: await planner.assignableMembers(),
+      item: {
+        id: null,
+        emoji,
+        title: "",
+        note: null,
+        assigneeId: current.id,
+        startsOn,
+        rrule: null,
+        sticky: false,
+      },
+      recurrence: Recurrence.toInput({ startsOn, rrule: null }),
+      recurrencePreview: "",
+      minimumDate: startsOn,
+    });
+  });
+
+  app.post("/items", async (request, response) => {
+    const current = member(response);
+    await planner.createItem(current.id, parseItemForm(request.body));
+    response.redirect(303, "/");
+  });
+
+  app.get("/items/:itemId/edit", async (request, response) => {
+    const current = member(response);
+    const item = await planner.itemForAssigner(current.id, routeId(request.params.itemId));
+    const previewFrom =
+      // biome-ignore lint/complexity/useMathMinMax: ISO calendar dates compare lexicographically as strings.
+      item.startsOn > planner.todayDate ? item.startsOn : planner.todayDate;
+    renderPage(response, "items/form", {
+      title: "Edit funishment",
+      action: `/items/${item.id}`,
+      deleteAction: `/items/${item.id}/delete`,
+      members: await planner.assignableMembers(),
+      item,
+      recurrence: item.recurrence,
+      recurrencePreview:
+        item.recurrence.repeat === "once" || item.recurrence.repeat === "single-day"
+          ? ""
+          : Recurrence.preview(item, previewFrom, 3).summary,
+      // biome-ignore lint/complexity/useMathMinMax: ISO calendar dates compare lexicographically as strings.
+      minimumDate: item.startsOn < planner.todayDate ? item.startsOn : planner.todayDate,
+    });
+  });
+
+  app.get("/items/:itemId", async (request, response) => {
+    const current = member(response);
+    const item = await planner.getTaskForMember(current.id, routeId(request.params.itemId));
+    renderPage(response, "items/detail", {
+      title: item.title,
+      item,
+    });
+  });
+
+  app.post("/items/:itemId", async (request, response) => {
+    const current = member(response);
+    await planner.updateItem(
+      current.id,
+      routeId(request.params.itemId),
+      parseItemForm(request.body),
+    );
+    response.redirect(303, "/");
+  });
+
+  app.post("/items/:itemId/delete", async (request, response) => {
+    const current = member(response);
+    await planner.deleteItem(current.id, routeId(request.params.itemId));
+    response.redirect(303, "/");
+  });
+
+  app.post("/items/:itemId/submit", async (request, response) => {
+    const current = member(response);
+    const itemId = routeId(request.params.itemId);
+    const beforeTask = await planner.getTaskForMember(current.id, itemId);
+    const updated = await planner.submitToday(current.id, itemId);
+    if (
+      isAgentAssigned(updated, config.agent.subject) &&
+      !beforeTask.submittedToday &&
+      updated.submittedToday
+    ) {
+      await dispatchChatTurn(chatGateway, current, buildTaskSubmissionMessage(updated));
+    }
+    response.redirect(303, "/");
+  });
+
+  app.post("/items/:itemId/unsubmit", async (request, response) => {
+    const current = member(response);
+    const itemId = routeId(request.params.itemId);
+    await planner.unsubmitToday(current.id, itemId);
+    response.redirect(303, "/");
+  });
+
+  app.post("/items/:itemId/complete", async (request, response) => {
+    const current = member(response);
+    await planner.completeTask(routeId(request.params.itemId), { memberId: current.id });
+    response.redirect(303, "/");
+  });
+
+  app.post("/items/:itemId/uncomplete", async (request, response) => {
+    const current = member(response);
+    const itemId = routeId(request.params.itemId);
+    await planner.uncompleteToday(current.id, itemId);
+    response.redirect(303, "/");
+  });
+
+  app.use((_request, response) => {
+    response.status(404);
+    renderPage(response, "errors/error", {
+      title: "Not found",
+      heading: "Not found",
+      message: "That page does not exist.",
+    });
+  });
+
+  app.use((error: unknown, request: Request, response: Response, next: NextFunction) => {
+    if (response.headersSent) {
+      next(error);
+      return;
+    }
+    const status = error instanceof AppError ? error.status : 500;
+    const message =
+      error instanceof AppError
+        ? error.message
+        : "The application could not complete that request.";
+    if (!(error instanceof AppError)) console.error(error);
+    response.status(status);
+    if (request.accepts(["html", "json"]) === "json") {
+      response.json({ error: error instanceof AppError ? error.code : "INTERNAL_ERROR", message });
+      return;
+    }
+    renderPage(response, "errors/error", {
+      title: status === 500 ? "Application error" : "Request error",
+      heading: status === 500 ? "Application error" : "Request error",
+      message,
+    });
+  });
+
+  return { app, sessionStore };
+}

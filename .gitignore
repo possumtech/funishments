@@ -1,0 +1,16 @@
+node_modules/
+dist/
+data/
+
+.env
+.env.*
+!.env.example
+
+*.log
+.playwright-mcp/
+playwright-report/
+playwright-report-nojs/
+test-results/
+test-results-nojs/
+
+SqlRite.d.ts
