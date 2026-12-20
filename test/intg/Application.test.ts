@@ -1548,4 +1548,122 @@ describe("composed application", () => {
     const stickyEditHtml = await (await alice.request(`/items/${stickyItem.id}/edit`)).text();
     assert.match(stickyEditHtml, /name="sticky" value="1" checked/);
   });
+
+  test("serves configured OTM schemes, emoji agent badges, and INIT mutation views on pre-migrated databases", async () => {
+    const tempDir = await mkdtemp(join(tmpdir(), "funishments-cutover-"));
+    const dbFile = join(tempDir, "migrated.db");
+    try {
+      const migrationsOnlyDb = await SqlRite.open({
+        path: dbFile,
+        dir: ["migrations"],
+        enableForeignKeyConstraints: true,
+      });
+      await migrationsOnlyDb.close();
+
+      const reopenedDb = await SqlRite.open({
+        path: dbFile,
+        dir: ["migrations", "src"],
+        enableForeignKeyConstraints: true,
+        readers: 1,
+      });
+      const customConfig = Config.from({
+        NODE_ENV: "test",
+        FUNISHMENTS_PORT: "3005",
+        FUNISHMENTS_BASE_URL: "http://127.0.0.1:3005",
+        FUNISHMENTS_DB_PATH: dbFile,
+        FUNISHMENTS_SESSION_SECRET: SESSION_SECRET,
+        FUNISHMENTS_TEST_AUTH: "1",
+        FUNISHMENTS_SCHEME: "amber",
+        FUNISHMENTS_AGENT_USERNAME: "coach",
+        FUNISHMENTS_AGENT_NAME: "Coach",
+        FUNISHMENTS_AGENT_EMOJI: "🤖",
+        FUNISHMENTS_ROSTER_SUBJECTS: "1001,1002",
+      });
+      const reopenedPlanner = new Planner({
+        db: reopenedDb,
+        agentProfile: customConfig.agent,
+        clock: () => new Date("2026-08-23T16:00:00.000Z"),
+        randomEmoji: () => "🎲",
+      });
+      const composed = createApp({
+        asset: (path) => `/${path}`,
+        chatMediaDir,
+        config: customConfig,
+        db: reopenedDb,
+        identityProvider: null,
+        planner: reopenedPlanner,
+      });
+      const customServer = createServer(composed.app);
+      const customUrl = await listen(customServer);
+      try {
+        const schemeResponse = await fetch(new URL("/scheme.css", customUrl));
+        assert.equal(schemeResponse.status, 200);
+        assert.match(schemeResponse.headers.get("content-type") ?? "", /^text\/css/);
+        assert.match(
+          await schemeResponse.text(),
+          /--otm-primary-background:\s*light-dark\(#ffbf00/,
+        );
+
+        const manifestResponse = await fetch(new URL("/manifest.webmanifest", customUrl));
+        assert.equal(manifestResponse.status, 200);
+        const manifest = (await manifestResponse.json()) as { theme_color?: string };
+        assert.equal(manifest.theme_color, "#ffbf00");
+
+        const avatarResponse = await fetch(new URL("/agent.svg", customUrl));
+        assert.equal(avatarResponse.status, 200);
+        assert.match(avatarResponse.headers.get("content-type") ?? "", /^image\/svg\+xml/);
+        const avatarSvg = await avatarResponse.text();
+        assert.match(avatarSvg, /aria-label="Coach"/);
+        assert.match(avatarSvg, />🤖<\/text>/u);
+
+        const alice = new Browser(customUrl);
+        assert.equal((await alice.request("/__test__/signin/1001")).status, 303);
+        const homeHtml = await (await alice.request("/")).text();
+        assert.match(homeHtml, /<meta name="theme-color" content="#ffbf00">/);
+        assert.match(homeHtml, /<link rel="stylesheet" href="\/scheme\.css">/);
+
+        const aliceMember = await reopenedPlanner.memberBySubject("1001");
+        assert.ok(aliceMember);
+        const once = { repeat: "once" as const, interval: 1, weekdays: [] };
+        const first = await reopenedPlanner.createItem(aliceMember.id, {
+          emoji: "1️⃣",
+          title: "First task",
+          note: null,
+          assigneeId: aliceMember.id,
+          startsOn: "2026-08-23",
+          recurrence: once,
+          sticky: true,
+        });
+        const second = await reopenedPlanner.createItem(aliceMember.id, {
+          emoji: "2️⃣",
+          title: "Second task",
+          note: null,
+          assigneeId: aliceMember.id,
+          startsOn: "2026-08-23",
+          recurrence: once,
+          sticky: true,
+        });
+        assert.equal(first.id, 1);
+        assert.equal(second.id, 2);
+        await reopenedPlanner.deleteItem(aliceMember.id, second.id);
+
+        const third = await reopenedPlanner.createItem(aliceMember.id, {
+          emoji: "3️⃣",
+          title: "Third task after delete",
+          note: null,
+          assigneeId: aliceMember.id,
+          startsOn: "2026-08-23",
+          recurrence: once,
+          sticky: true,
+        });
+        assert.equal(third.id, 3);
+      } finally {
+        composed.sessionStore.stop();
+        await close(customServer);
+        await reopenedDb.close();
+      }
+    } finally {
+      await rm(tempDir, { recursive: true, force: true });
+    }
+  });
 });

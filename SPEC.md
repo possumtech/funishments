@@ -112,7 +112,8 @@ loopback Plurnk ACP v13 WebSocket:
   immediately after local session creation.
 - The configured administrative agent (`FUNISHMENTS_AGENT_*`, subject
   `agent:<username>`) is enrolled as a non-human assigner and excluded from the
-  assignable human roster.
+  assignable human roster. When `FUNISHMENTS_AGENT_EMOJI` is configured, `/agent.svg`
+  renders a scheme-tinted circular emoji badge without requiring custom static assets.
 
 ## MCP Surface (`/mcp`) and SEP-2640 Skills
 
@@ -144,8 +145,9 @@ protocol `2026-07-28` with stateless `2025` fallback) at `/mcp`:
 - **CSS & Progressive Enhancement**: Server-rendered HTML forms (`POST` $\to$
   `303 See Other`) remain complete without JavaScript. `on_the_money` provides
   optional attribute-driven enhancement and the strict 5-S classless CSS cascade
-  (`schema`, `scheme` [`azure`], `structure`, `style`, `state`) enforced by
-  `stylelint` (`otm/layer-discipline`) and `otm-lint`.
+  (`schema`, `scheme` [configurable via `FUNISHMENTS_SCHEME`, defaulting to
+  `azure` and served at `/scheme.css`], `structure`, `style`, `state`) enforced
+  by `stylelint` (`otm/layer-discipline`) and `otm-lint`.
 - **SQL-First Persistence**: `@possumtech/sqlrite` v7 over `node:sqlite` owns
   all persistence (`STRICT` tables, schema-owned atomic mutation views/staging
   triggers, `json_each()` roster sync, and WAL reader concurrency). SQL string

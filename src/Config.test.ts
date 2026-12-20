@@ -22,25 +22,29 @@ describe("Config", () => {
     assert.equal(config.port, 3000);
     assert.equal(config.baseUrl.href, "https://funishments.example.com/");
     assert.equal(config.timeZone, "UTC");
+    assert.equal(config.scheme, "azure");
     assert.equal(config.roblox?.redirectUri, "https://funishments.example.com/redirect");
     assert.deepEqual([...config.rosterSubjects], ["101", "202"]);
     assert.equal(config.agent.subject, "agent:assistant");
     assert.equal(config.agent.username, "assistant");
     assert.equal(config.agent.displayName, "Assistant");
     assert.equal(config.agent.avatarUrl, "/agent.svg");
+    assert.equal(config.agent.emoji, null);
     assert.equal(config.agent.sendIcon, "↑");
     assert.equal(config.rewards.unit, "points");
     assert.equal(config.rewards.dailyCap, 300);
     assert.equal(config.rewards.tomorrowCap, 150);
   });
 
-  test("accepts custom agent, timeZone, Plurnk, and reward configuration", () => {
+  test("accepts custom agent, scheme, timeZone, Plurnk, and reward configuration", () => {
     const config = Config.from({
       ...VALID,
       FUNISHMENTS_TIME_ZONE: "America/New_York",
+      FUNISHMENTS_SCHEME: "Amber",
       FUNISHMENTS_AGENT_USERNAME: "coach",
       FUNISHMENTS_AGENT_NAME: "Coach",
       FUNISHMENTS_AGENT_AVATAR_URL: "/custom-coach.svg",
+      FUNISHMENTS_AGENT_EMOJI: "🤖",
       FUNISHMENTS_AGENT_SEND_ICON: ">",
       FUNISHMENTS_REWARD_UNIT: "credits",
       FUNISHMENTS_REWARD_DAILY_CAP: "500",
@@ -48,9 +52,11 @@ describe("Config", () => {
     });
 
     assert.equal(config.timeZone, "America/New_York");
+    assert.equal(config.scheme, "amber");
     assert.equal(config.agent.subject, "agent:coach");
     assert.equal(config.agent.displayName, "Coach");
     assert.equal(config.agent.avatarUrl, "/custom-coach.svg");
+    assert.equal(config.agent.emoji, "🤖");
     assert.equal(config.agent.sendIcon, ">");
     assert.equal(config.plurnk.session, "coach");
     assert.equal(config.rewards.unit, "credits");
@@ -84,6 +90,11 @@ describe("Config", () => {
     );
     assert.throws(
       () => Config.from({ ...VALID, FUNISHMENTS_SESSION_SECRET: "too-short" }),
+      InputError,
+    );
+    assert.throws(() => Config.from({ ...VALID, FUNISHMENTS_SCHEME: "chartreuse" }), InputError);
+    assert.throws(
+      () => Config.from({ ...VALID, FUNISHMENTS_AGENT_EMOJI: "x".repeat(33) }),
       InputError,
     );
   });

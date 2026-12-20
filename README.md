@@ -64,9 +64,11 @@ authentication is refused when `NODE_ENV=production`.
 | `ROBLOX_OAUTH_CLIENT_ID` | Production | — | Roblox OAuth 2.0 client ID (`<FUNISHMENTS_BASE_URL>/redirect`) |
 | `ROBLOX_OAUTH_CLIENT_SECRET` | Production | — | Roblox OAuth 2.0 client secret |
 | `FUNISHMENTS_TIME_ZONE` | No | `UTC` | IANA timezone governing daily boundaries and RRULE evaluation |
+| `FUNISHMENTS_SCHEME` | No | `azure` | Built-in `on_the_money` dual-polarity color scheme (`amber`, `azure`, `catppuccin`, `cyan`, `everforest`, `flexoki`, `green`, `gruvbox`, `kanagawa`, `nord`, `pink`, `purple`, `red`, `rose-pine`, `tokyo-night`, `zinc`) |
 | `FUNISHMENTS_AGENT_USERNAME` | No | `assistant` | Administrative agent handle (`agent:<username>`) |
 | `FUNISHMENTS_AGENT_NAME` | No | `Assistant` | Administrative agent display name |
 | `FUNISHMENTS_AGENT_AVATAR_URL` | No | `/agent.svg` | Avatar URL shown on agent-assigned items |
+| `FUNISHMENTS_AGENT_EMOJI` | No | — | Optional emoji rendered dynamically as a circular badge at `/agent.svg` |
 | `FUNISHMENTS_AGENT_SEND_ICON` | No | `↑` | Chat composer submit icon |
 | `FUNISHMENTS_PLURNK_URL` | No | `http://127.0.0.1:1066` | Plurnk ACP daemon base URL |
 | `FUNISHMENTS_PLURNK_CWD` | No | `./agent` | Workspace directory passed to Plurnk `ensureSession` |

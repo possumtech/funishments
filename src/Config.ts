@@ -1,7 +1,31 @@
 import { resolve } from "node:path";
 import { InputError } from "./errors.ts";
+import { validateEmoji } from "./items/Emoji.ts";
 
 export const ROBLOX_REDIRECT_PATH = "/redirect";
+
+export const OTM_SCHEMES = [
+  "amber",
+  "azure",
+  "catppuccin",
+  "cyan",
+  "everforest",
+  "flexoki",
+  "green",
+  "gruvbox",
+  "kanagawa",
+  "nord",
+  "pink",
+  "purple",
+  "red",
+  "rose-pine",
+  "tokyo-night",
+  "zinc",
+] as const;
+
+export type OtmScheme = (typeof OTM_SCHEMES)[number];
+
+const OTM_SCHEME_SET: ReadonlySet<string> = new Set(OTM_SCHEMES);
 
 export interface RobloxConfiguration {
   readonly clientId: string;
@@ -14,6 +38,7 @@ export interface AgentConfiguration {
   readonly username: string;
   readonly displayName: string;
   readonly avatarUrl: string;
+  readonly emoji: string | null;
   readonly sendIcon: string;
 }
 
@@ -119,6 +144,15 @@ function parseNonNegativeCap(raw: string | null, fallback: number, key: string):
   return parsed;
 }
 
+function parseScheme(raw: string | null): OtmScheme {
+  if (raw === null) return "azure";
+  const normalized = raw.toLowerCase();
+  if (!OTM_SCHEME_SET.has(normalized)) {
+    throw new InputError(`FUNISHMENTS_SCHEME must be one of: ${OTM_SCHEMES.join(", ")}.`);
+  }
+  return normalized as OtmScheme;
+}
+
 function parseAgent(environment: Record<string, string | undefined>): AgentConfiguration {
   const username = (
     optional(environment, "FUNISHMENTS_AGENT_USERNAME") ?? "assistant"
@@ -133,6 +167,8 @@ function parseAgent(environment: Record<string, string | undefined>): AgentConfi
     throw new InputError("FUNISHMENTS_AGENT_NAME must be 64 characters or fewer.");
   }
   const avatarUrl = optional(environment, "FUNISHMENTS_AGENT_AVATAR_URL") ?? "/agent.svg";
+  const rawEmoji = optional(environment, "FUNISHMENTS_AGENT_EMOJI");
+  const emoji = rawEmoji === null ? null : validateEmoji(rawEmoji);
   const sendIcon = optional(environment, "FUNISHMENTS_AGENT_SEND_ICON") ?? "↑";
   if (sendIcon.length > 16) {
     throw new InputError("FUNISHMENTS_AGENT_SEND_ICON must be 16 characters or fewer.");
@@ -142,6 +178,7 @@ function parseAgent(environment: Record<string, string | undefined>): AgentConfi
     username,
     displayName,
     avatarUrl,
+    emoji,
     sendIcon,
   });
 }
@@ -153,6 +190,7 @@ export default class Config {
   readonly dbPath: string;
   readonly sessionSecret: string;
   readonly timeZone: string;
+  readonly scheme: OtmScheme;
   readonly rosterSubjects: ReadonlySet<string>;
   readonly roblox: RobloxConfiguration | null;
   readonly agent: AgentConfiguration;
@@ -169,6 +207,7 @@ export default class Config {
     dbPath: string;
     sessionSecret: string;
     timeZone: string;
+    scheme: OtmScheme;
     rosterSubjects: ReadonlySet<string>;
     roblox: RobloxConfiguration | null;
     agent: AgentConfiguration;
@@ -184,6 +223,7 @@ export default class Config {
     this.dbPath = properties.dbPath;
     this.sessionSecret = properties.sessionSecret;
     this.timeZone = properties.timeZone;
+    this.scheme = properties.scheme;
     this.rosterSubjects = properties.rosterSubjects;
     this.roblox = properties.roblox;
     this.agent = properties.agent;
@@ -266,6 +306,7 @@ export default class Config {
       dbPath: required(environment, "FUNISHMENTS_DB_PATH"),
       sessionSecret,
       timeZone: parseTimeZone(optional(environment, "FUNISHMENTS_TIME_ZONE")),
+      scheme: parseScheme(optional(environment, "FUNISHMENTS_SCHEME")),
       rosterSubjects: parseSubjects(required(environment, "FUNISHMENTS_ROSTER_SUBJECTS")),
       roblox,
       agent,

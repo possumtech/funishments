@@ -1,3 +1,5 @@
+import { createHash } from "node:crypto";
+import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import type SqlRite from "@possumtech/sqlrite";
 import express, {
@@ -17,6 +19,7 @@ import type ChatGateway from "./chat/ChatGateway.ts";
 import type { ChatMessage } from "./chat/ChatGateway.ts";
 import { readChatMediaFile } from "./chat/chatMedia.ts";
 import LoopbackChatGateway from "./chat/LoopbackChatGateway.ts";
+import { escapeHtml } from "./chat/renderChatMessage.ts";
 import { readSkillMediaFile } from "./chat/skillMedia.ts";
 import { AppError, AuthenticationError, NotFoundError } from "./errors.ts";
 import { randomEmoji } from "./items/Emoji.ts";
@@ -33,6 +36,68 @@ const ROBLOX_CDN_SOURCE = "https://*.rbxcdn.com";
 const EMOJI_DATA_PATH = "/emoji-data.json";
 const EMOJI_DATA_FILE = resolve("node_modules/emoji-picker-element-data/en/emojibase/data.json");
 const LEGAL_DOCUMENT_PATH = "/legal/index.html";
+const SCHEME_CSS_DIR = resolve("node_modules/on_the_money/src/css/schemes");
+const MANIFEST_FILE = resolve("public/manifest.webmanifest");
+const BUILT_SERVICE_WORKER_FILE = resolve("dist/service-worker.js");
+const PUBLIC_SERVICE_WORKER_FILE = resolve("public/service-worker.js");
+
+function extractThemeColor(schemeCss: string): string {
+  return (
+    schemeCss.match(/--otm-primary-background:\s*light-dark\((#[0-9a-fA-F]{3,8}),/u)?.[1] ??
+    "#0172ad"
+  );
+}
+
+function parseHexRgb(hexColor: string): [number, number, number] {
+  const hex = hexColor.replace(/^#/u, "");
+  if (hex.length === 3) {
+    return [
+      Number.parseInt((hex[0] ?? "0") + (hex[0] ?? "0"), 16),
+      Number.parseInt((hex[1] ?? "0") + (hex[1] ?? "0"), 16),
+      Number.parseInt((hex[2] ?? "0") + (hex[2] ?? "0"), 16),
+    ];
+  }
+  if (hex.length >= 6) {
+    return [
+      Number.parseInt(hex.slice(0, 2), 16),
+      Number.parseInt(hex.slice(2, 4), 16),
+      Number.parseInt(hex.slice(4, 6), 16),
+    ];
+  }
+  return [1, 114, 173];
+}
+
+function badgeFillColor(themeColor: string): string {
+  const [red, green, blue] = parseHexRgb(themeColor);
+  const mix = (base: number, accent: number): string =>
+    Math.round(base * 0.76 + accent * 0.24)
+      .toString(16)
+      .padStart(2, "0");
+  return `#${mix(248, red)}${mix(250, green)}${mix(252, blue)}`;
+}
+
+function buildEmojiAvatarSvg(emoji: string, displayName: string, themeColor: string): string {
+  return [
+    `<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128" viewBox="0 0 128 128" role="img" aria-label="${escapeHtml(displayName)}">`,
+    `  <rect width="128" height="128" rx="64" fill="${badgeFillColor(themeColor)}"/>`,
+    `  <text x="64" y="90" font-size="76" text-anchor="middle">${escapeHtml(emoji)}</text>`,
+    "</svg>\n",
+  ].join("\n");
+}
+
+function loadServiceWorkerSource(runtimeFingerprint: string): string {
+  let raw: string;
+  try {
+    raw = readFileSync(BUILT_SERVICE_WORKER_FILE, "utf8");
+  } catch {
+    raw = readFileSync(PUBLIC_SERVICE_WORKER_FILE, "utf8");
+  }
+  return raw.replace(/const BUILD_ID = "([^"]+)";/u, (_match, buildId: string) =>
+    buildId === "development"
+      ? 'const BUILD_ID = "development";'
+      : `const BUILD_ID = "${buildId}-${runtimeFingerprint}";`,
+  );
+}
 
 function routeId(value: string): number {
   const id = Number(value);
@@ -166,6 +231,22 @@ export default function createApp({
   const sessionStore = new SqlriteSessionStore({ db });
   const resolvedChatMediaDir = chatMediaDir ?? config.media.chatMediaDir;
   const resolvedSkillsDir = skillsDir === undefined ? config.media.skillsDir : skillsDir;
+  const schemeCss = readFileSync(resolve(SCHEME_CSS_DIR, `${config.scheme}.css`), "utf8");
+  const themeColor = extractThemeColor(schemeCss);
+  const manifestTemplate = JSON.parse(readFileSync(MANIFEST_FILE, "utf8")) as Record<
+    string,
+    unknown
+  >;
+  const manifestJson = `${JSON.stringify({ ...manifestTemplate, theme_color: themeColor }, null, 2)}\n`;
+  const agentSvg =
+    config.agent.emoji === null
+      ? null
+      : buildEmojiAvatarSvg(config.agent.emoji, config.agent.displayName, themeColor);
+  const runtimeFingerprint = createHash("sha256")
+    .update(`${config.scheme}\0${config.agent.emoji ?? ""}`)
+    .digest("hex")
+    .slice(0, 8);
+  const serviceWorkerJs = loadServiceWorkerSource(runtimeFingerprint);
   planner.setRosterSubjects(config.rosterSubjects);
 
   app.disable("x-powered-by");
@@ -174,6 +255,7 @@ export default function createApp({
   app.set("views", "src");
   app.locals.asset = asset;
   app.locals.agent = config.agent;
+  app.locals.themeColor = themeColor;
   app.locals.testAuth = config.testAuth;
   app.locals.rosterSubjects = [...config.rosterSubjects];
   app.use(securityHeaders(config.nodeEnv));
@@ -188,6 +270,41 @@ export default function createApp({
       operatorName: config.legal.operatorName,
       contactEmail: config.legal.contactEmail,
     });
+  });
+
+  app.get("/scheme.css", (_request, response) => {
+    response.set({
+      "Cache-Control": "public, no-cache",
+      "Content-Type": "text/css; charset=utf-8",
+    });
+    response.send(schemeCss);
+  });
+
+  app.get("/manifest.webmanifest", (_request, response) => {
+    response.set({
+      "Cache-Control": "public, no-cache",
+      "Content-Type": "application/manifest+json; charset=utf-8",
+    });
+    response.send(manifestJson);
+  });
+
+  if (agentSvg !== null) {
+    app.get("/agent.svg", (_request, response) => {
+      response.set({
+        "Cache-Control": "public, no-cache",
+        "Content-Type": "image/svg+xml; charset=utf-8",
+      });
+      response.send(agentSvg);
+    });
+  }
+
+  app.get("/service-worker.js", (_request, response) => {
+    response.set({
+      "Cache-Control": "no-cache",
+      "Content-Type": "text/javascript; charset=utf-8",
+      "Service-Worker-Allowed": "/",
+    });
+    response.send(serviceWorkerJs);
   });
 
   app.use(

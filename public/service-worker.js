@@ -11,6 +11,7 @@ const CORE_ASSETS = [
   "/manifest.webmanifest",
   "/offline.css",
   "/offline.html",
+  "/scheme.css",
 ];
 const STATIC_PREFIX = "funishments-static-";
 const PAGE_PREFIX = "funishments-pages-";
