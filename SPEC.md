@@ -89,7 +89,7 @@ agent-assigned task or completes an agent-assigned Play deck for the first time
 that occurrence. Human-assigned tasks and human verifications stay on the board.
 
 In `/chat`, `PlurnkChatGateway` multiplexes all roster members over one passive
-loopback Plurnk ACP v13 WebSocket:
+loopback Plurnk ACP v14 WebSocket:
 
 - Initial attachment uses `ensureSession({ projection: "messages", replayFrom: null })`
   for $O(1)$ startup without replaying historical turns.

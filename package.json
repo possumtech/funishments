@@ -37,7 +37,7 @@
   },
   "dependencies": {
     "@modelcontextprotocol/server": "^2.6.0",
-    "@plurnk/plurnk-acp": "^13.0.0",
+    "@plurnk/plurnk-acp": "^14.0.0",
     "@possumtech/sqlrite": "^7.0.0",
     "beautiful-mermaid": "^1.1.3",
     "ejs": "^7.0.2",

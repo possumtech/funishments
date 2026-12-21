@@ -20,7 +20,7 @@ Funishments serves three progressively enhanced views on a single shell:
   inputs, free-text synthesis prompts, per-card dwell timing, and single-card
   coach reopening).
 - **Chat (`/chat`)**: Continuous per-member transcript multiplexed over a single
-  passive loopback Plurnk ACP v13 WebSocket (`replayFrom: null`) with on-demand
+  passive loopback Plurnk ACP v14 WebSocket (`replayFrom: null`) with on-demand
   per-actor HTTP `/messages` cursor pagination, GFM `<figure><table>` rendering,
   KaTeX MathML, inline Mermaid SVG, and sandboxed local/skill media mounts.
 

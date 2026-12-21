@@ -331,7 +331,7 @@ async function startMockPlurnkServer(
           id: message.id,
           result: {
             protocolVersion: 2,
-            info: { name: "mock-plurnk", version: "13.0.0" },
+            info: { name: "mock-plurnk", version: "14.0.0" },
             capabilities: {},
           },
         });
