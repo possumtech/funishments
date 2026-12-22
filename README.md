@@ -60,6 +60,21 @@ For local development without Roblox OAuth credentials, set
 `FUNISHMENTS_TEST_AUTH=1` (`NODE_ENV` must not be `production`). Built-in test
 authentication is refused when `NODE_ENV=production`.
 
+To mount Funishments' `/mcp` server and its SEP-2640 `skill://play/SKILL.md`
+skill in your Plurnk agent workspace, add `.agents/mcp.json`:
+
+```json
+{
+  "mcpServers": {
+    "funishments": {
+      "type": "streamable-http",
+      "url": "http://127.0.0.1:3000/mcp",
+      "plurnkSkills": ["play"]
+    }
+  }
+}
+```
+
 Existing v1 SQLite databases (`001-initial.sql`) automatically migrate on first
 startup (`002-plurnk-native.sql`), importing legacy members and active tasks
 idempotently into Plurnk `workspace.actors` and `workspace.schedule` while
