@@ -585,7 +585,7 @@ export function buildPlayState({
   attempts,
   cardStates = [],
 }: {
-  itemId: number;
+  itemId: string | number;
   title: string;
   content: string;
   attempts: PlayAttemptRecord[];

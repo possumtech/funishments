@@ -27,8 +27,8 @@ function loopbackReply(text: string): string {
 }
 
 export default class LoopbackChatGateway implements ChatGateway {
-  readonly #threads = new Map<number, ChatMessage[]>();
-  readonly #subscribers = new Map<number, Set<(message: ChatMessage) => void>>();
+  readonly #threads = new Map<string, ChatMessage[]>();
+  readonly #subscribers = new Map<string, Set<(message: ChatMessage) => void>>();
   readonly #defaultLimit: number;
   readonly #reply: (member: Member, text: string) => Promise<string> | string;
   readonly #storagePath: string | null;
@@ -61,11 +61,10 @@ export default class LoopbackChatGateway implements ChatGateway {
         this.#sequence = parsed.sequence;
       }
       if (parsed.threads && typeof parsed.threads === "object") {
-        for (const [key, messages] of Object.entries(parsed.threads)) {
-          const memberId = Number(key);
-          if (Number.isSafeInteger(memberId) && Array.isArray(messages)) {
+        for (const [subject, messages] of Object.entries(parsed.threads)) {
+          if (subject.trim() && Array.isArray(messages)) {
             this.#threads.set(
-              memberId,
+              subject.trim(),
               messages.map((message) => ({
                 ...message,
                 html:
@@ -87,8 +86,8 @@ export default class LoopbackChatGateway implements ChatGateway {
     const storagePath = this.#storagePath;
     const write = this.#persistQueue.then(async () => {
       const threads: Record<string, ChatMessage[]> = {};
-      for (const [memberId, messages] of this.#threads.entries()) {
-        threads[String(memberId)] = messages;
+      for (const [subject, messages] of this.#threads.entries()) {
+        threads[subject] = messages;
       }
       const temporaryPath = `${storagePath}.tmp`;
       await writeFile(
@@ -110,7 +109,7 @@ export default class LoopbackChatGateway implements ChatGateway {
     options: { after?: string | null; before?: string | null; limit?: number } = {},
   ): Promise<ChatPage> {
     await this.#ensureLoaded();
-    const thread = this.#threads.get(member.id) ?? [];
+    const thread = this.#threads.get(member.subject) ?? [];
     const requestedLimit = options.limit ?? this.#defaultLimit;
     const limit = Math.min(Math.max(1, Math.trunc(requestedLimit)), MAXIMUM_PAGE_LIMIT);
     const after = options.after?.trim() || null;
@@ -141,13 +140,13 @@ export default class LoopbackChatGateway implements ChatGateway {
     await this.#ensureLoaded();
     const text = validateChatMessage(rawText);
     const replyText = await this.#reply(member, text);
-    const thread = this.#threads.get(member.id) ?? [];
+    const thread = this.#threads.get(member.subject) ?? [];
     const memberMessage = createChatMessage(String(++this.#sequence), "member", text);
     const avatarMessage = createChatMessage(String(++this.#sequence), "avatar", replyText);
     thread.push(memberMessage, avatarMessage);
-    this.#threads.set(member.id, thread);
+    this.#threads.set(member.subject, thread);
     await this.#persist();
-    const listeners = this.#subscribers.get(member.id);
+    const listeners = this.#subscribers.get(member.subject);
     if (listeners) {
       for (const listener of listeners) {
         listener(memberMessage);
@@ -158,15 +157,15 @@ export default class LoopbackChatGateway implements ChatGateway {
   }
 
   subscribe(member: Member, listener: (message: ChatMessage) => void): () => void {
-    let listeners = this.#subscribers.get(member.id);
+    let listeners = this.#subscribers.get(member.subject);
     if (!listeners) {
       listeners = new Set();
-      this.#subscribers.set(member.id, listeners);
+      this.#subscribers.set(member.subject, listeners);
     }
     listeners.add(listener);
     return () => {
       listeners?.delete(listener);
-      if (listeners?.size === 0) this.#subscribers.delete(member.id);
+      if (listeners?.size === 0) this.#subscribers.delete(member.subject);
     };
   }
 }

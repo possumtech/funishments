@@ -145,9 +145,20 @@ describe("Recurrence", () => {
       },
       "2026-11-25",
     );
-    assert.equal(untilRule, "FREQ=WEEKLY;BYDAY=MO,TU,WE,TH,FR;UNTIL=20261127T235959Z");
+    assert.equal(untilRule, "FREQ=WEEKLY;BYDAY=MO,TU,WE,TH,FR;UNTIL=20261127");
     assert.deepEqual(
       Recurrence.upcoming({ startsOn: "2026-11-25", rrule: untilRule }, "2026-11-25", 5),
+      ["2026-11-25", "2026-11-26", "2026-11-27"],
+    );
+    assert.deepEqual(
+      Recurrence.upcoming(
+        {
+          startsOn: "2026-11-25",
+          rrule: "FREQ=WEEKLY;BYDAY=MO,TU,WE,TH,FR;UNTIL=20261127T235959Z",
+        },
+        "2026-11-25",
+        5,
+      ),
       ["2026-11-25", "2026-11-26", "2026-11-27"],
     );
     assert.equal(
@@ -313,5 +324,68 @@ describe("Recurrence", () => {
     };
     assert.equal(Recurrence.latestOnOrBefore(bounded, "2027-03-15"), "2027-01-01");
     assert.equal(Recurrence.previousBefore(bounded, "2027-01-01"), "2026-12-01");
+  });
+
+  test("encodes and decodes Plurnk VALUE=DATE and agent-authored rules", () => {
+    const onceEncoded = Recurrence.toPlurnkSchedule(
+      { startsOn: "2026-12-21", rrule: null },
+      true,
+      "America/New_York",
+    );
+    assert.equal(onceEncoded.rule, "DTSTART;TZID=America/New_York;VALUE=DATE:20261221");
+    assert.equal(onceEncoded.sticky, true);
+    const onceDecoded = Recurrence.fromPlurnkRule(onceEncoded.rule, true, "America/New_York");
+    assert.equal(onceDecoded.startsOn, "2026-12-21");
+    assert.equal(onceDecoded.rrule, null);
+    assert.equal(onceDecoded.sticky, true);
+
+    const singleDayEncoded = Recurrence.toPlurnkSchedule(
+      { startsOn: "2026-12-21", rrule: "FREQ=DAILY;COUNT=1" },
+      true,
+      "America/New_York",
+    );
+    assert.equal(singleDayEncoded.rule, "DTSTART;TZID=America/New_York;VALUE=DATE:20261221");
+    assert.equal(singleDayEncoded.sticky, false);
+    const singleDayDecoded = Recurrence.fromPlurnkRule(
+      singleDayEncoded.rule,
+      false,
+      "America/New_York",
+    );
+    assert.equal(singleDayDecoded.startsOn, "2026-12-21");
+    assert.equal(singleDayDecoded.rrule, "FREQ=DAILY;COUNT=1");
+
+    const legacyCountOneDecoded = Recurrence.fromPlurnkRule(
+      "DTSTART;TZID=America/New_York;VALUE=DATE:20261221\nRRULE:FREQ=DAILY;COUNT=1",
+      true,
+      "America/New_York",
+    );
+    assert.equal(legacyCountOneDecoded.startsOn, "2026-12-21");
+    assert.equal(legacyCountOneDecoded.rrule, null);
+
+    const prefixedMonthly = Recurrence.fromPlurnkRule(
+      "DTSTART;TZID=America/New_York;VALUE=DATE:20260130\nRRULE:FREQ=MONTHLY;BYDAY=-1FR",
+      true,
+      "America/New_York",
+    );
+    assert.deepEqual(
+      Recurrence.toInput({ startsOn: prefixedMonthly.startsOn, rrule: prefixedMonthly.rrule }),
+      {
+        repeat: "monthly",
+        interval: 1,
+        weekdays: [],
+        monthlyMode: "weekday",
+        ordinal: -1,
+        monthlyWeekday: "FR",
+      },
+    );
+
+    const agentTimed = Recurrence.fromPlurnkRule(
+      "DTSTART;TZID=America/New_York:20261221T080000\nRRULE:FREQ=WEEKLY;BYDAY=MO,WE,FR",
+      false,
+      "America/New_York",
+    );
+    assert.equal(agentTimed.startsOn, "2026-12-21");
+    assert.equal(Recurrence.occursOn(agentTimed.parsed, "2026-12-21"), true);
+    assert.equal(Recurrence.occursOn(agentTimed.parsed, "2026-12-22"), false);
   });
 });

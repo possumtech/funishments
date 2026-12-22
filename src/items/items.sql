@@ -1,266 +1,151 @@
--- INIT: itemMutationSchema
-CREATE TABLE IF NOT EXISTS create_item_requests (
-  id INTEGER PRIMARY KEY,
-  emoji TEXT NOT NULL,
-  title TEXT NOT NULL,
-  note TEXT,
-  assigner_id INTEGER NOT NULL,
-  assignee_id INTEGER NOT NULL,
-  starts_on TEXT NOT NULL,
-  rrule TEXT,
-  sticky INTEGER NOT NULL,
-  reward_recipient_id INTEGER,
-  reward_amount INTEGER,
-  reward_cap INTEGER,
-  play_content TEXT
-) STRICT;
-
-DROP TRIGGER IF EXISTS create_item_requests_after_insert;
-CREATE TRIGGER create_item_requests_after_insert
-AFTER INSERT ON create_item_requests
-BEGIN
-  SELECT CASE
-    WHEN NEW.reward_recipient_id IS NOT NULL
-      AND NEW.reward_cap IS NOT NULL
-      AND (
-        COALESCE(
-          (
-            SELECT SUM(existing.reward_amount)
-            FROM items AS existing
-            WHERE existing.reward_recipient_id = NEW.reward_recipient_id
-              AND existing.starts_on = NEW.starts_on
-          ),
-          0
-        ) + NEW.reward_amount
-      ) > NEW.reward_cap
-    THEN RAISE(ABORT, 'REWARD_CAP_EXCEEDED')
-  END;
-
-  INSERT INTO items (
-    id,
-    emoji,
-    title,
-    note,
-    assigner_id,
-    assignee_id,
-    starts_on,
-    rrule,
-    sticky,
-    reward_recipient_id,
-    reward_amount
-  )
-  VALUES (
-    NEW.id,
-    NEW.emoji,
-    NEW.title,
-    NEW.note,
-    NEW.assigner_id,
-    NEW.assignee_id,
-    NEW.starts_on,
-    NEW.rrule,
-    NEW.sticky,
-    NEW.reward_recipient_id,
-    NEW.reward_amount
-  );
-
-  INSERT INTO item_play_artifacts (item_id, content)
-  SELECT NEW.id, NEW.play_content
-  WHERE NEW.play_content IS NOT NULL;
-
-  DELETE FROM create_item_requests
-  WHERE id = NEW.id;
-END;
-
-DROP TRIGGER IF EXISTS update_item_mutation_insert;
-DROP VIEW IF EXISTS update_item_mutation;
-CREATE VIEW update_item_mutation AS
+-- INIT: taskAppMutationSchema
+DROP TRIGGER IF EXISTS upsert_reward_payout_mutation_insert;
+DROP VIEW IF EXISTS upsert_reward_payout_mutation;
+CREATE VIEW upsert_reward_payout_mutation AS
 SELECT
-  NULL AS item_id,
-  NULL AS assigner_id,
-  NULL AS is_admin,
+  NULL AS task_alias,
   NULL AS emoji,
   NULL AS title,
   NULL AS note,
-  NULL AS assignee_id,
   NULL AS starts_on,
-  NULL AS rrule,
-  NULL AS sticky,
-  NULL AS reward_recipient_id,
-  NULL AS reward_amount,
-  NULL AS reward_cap,
-  NULL AS update_play_content,
-  NULL AS play_content,
-  NULL AS clear_schedule_history;
+  NULL AS payer_subject,
+  NULL AS recipient_subject,
+  NULL AS amount,
+  NULL AS reward_cap;
 
-CREATE TRIGGER update_item_mutation_insert
-INSTEAD OF INSERT ON update_item_mutation
+CREATE TRIGGER upsert_reward_payout_mutation_insert
+INSTEAD OF INSERT ON upsert_reward_payout_mutation
 BEGIN
   SELECT CASE
-    WHEN NOT EXISTS (
-      SELECT 1
-      FROM items
-      WHERE id = NEW.item_id
-        AND (NEW.is_admin = 1 OR assigner_id = NEW.assigner_id)
-    )
-    THEN RAISE(ABORT, 'ITEM_NOT_MUTABLE')
-  END;
-
-  SELECT CASE
-    WHEN NEW.reward_recipient_id IS NOT NULL
-      AND NEW.reward_cap IS NOT NULL
+    WHEN NEW.reward_cap IS NOT NULL
       AND (
         COALESCE(
           (
-            SELECT SUM(existing.reward_amount)
-            FROM items AS existing
-            WHERE existing.reward_recipient_id = NEW.reward_recipient_id
+            SELECT SUM(existing.amount)
+            FROM reward_payouts AS existing
+            WHERE existing.recipient_subject = NEW.recipient_subject
               AND existing.starts_on = NEW.starts_on
-              AND existing.id <> NEW.item_id
+              AND existing.task_alias <> NEW.task_alias
           ),
           0
-        ) + NEW.reward_amount
+        ) + NEW.amount
       ) > NEW.reward_cap
     THEN RAISE(ABORT, 'REWARD_CAP_EXCEEDED')
   END;
 
-  UPDATE items
-  SET
-    emoji = NEW.emoji,
-    title = NEW.title,
-    note = NEW.note,
-    assignee_id = NEW.assignee_id,
-    starts_on = NEW.starts_on,
-    rrule = NEW.rrule,
-    sticky = NEW.sticky,
-    reward_recipient_id = NEW.reward_recipient_id,
-    reward_amount = NEW.reward_amount,
-    updated_at = datetime('now')
-  WHERE id = NEW.item_id
-    AND (NEW.is_admin = 1 OR assigner_id = NEW.assigner_id);
-
-  DELETE FROM item_play_artifacts
-  WHERE NEW.update_play_content = 1
-    AND NEW.play_content IS NULL
-    AND item_id = NEW.item_id;
-
-  INSERT INTO item_play_artifacts (item_id, content)
-  SELECT NEW.item_id, NEW.play_content
-  WHERE NEW.update_play_content = 1
-    AND NEW.play_content IS NOT NULL
-  ON CONFLICT(item_id) DO UPDATE SET
-    content = excluded.content,
-    updated_at = datetime('now');
-
-  DELETE FROM item_submissions
-  WHERE NEW.clear_schedule_history = 1
-    AND item_id = NEW.item_id;
-
-  DELETE FROM item_play_attempts
-  WHERE NEW.clear_schedule_history = 1
-    AND item_id = NEW.item_id;
-
-  DELETE FROM item_play_card_states
-  WHERE NEW.clear_schedule_history = 1
-    AND item_id = NEW.item_id;
+  INSERT INTO reward_payouts (
+    task_alias,
+    emoji,
+    title,
+    note,
+    starts_on,
+    payer_subject,
+    recipient_subject,
+    amount
+  )
+  VALUES (
+    NEW.task_alias,
+    NEW.emoji,
+    NEW.title,
+    NEW.note,
+    NEW.starts_on,
+    NEW.payer_subject,
+    NEW.recipient_subject,
+    NEW.amount
+  )
+  ON CONFLICT(task_alias) DO UPDATE SET
+    emoji = excluded.emoji,
+    title = excluded.title,
+    note = excluded.note,
+    starts_on = excluded.starts_on,
+    payer_subject = excluded.payer_subject,
+    recipient_subject = excluded.recipient_subject,
+    amount = excluded.amount;
 END;
 
 DROP TRIGGER IF EXISTS play_attempt_mutation_insert;
 DROP VIEW IF EXISTS play_attempt_mutation;
 CREATE VIEW play_attempt_mutation AS
 SELECT
-  NULL AS item_id,
+  NULL AS task_alias,
   NULL AS attempt_occurs_on,
   NULL AS completion_occurs_on,
   NULL AS card_index,
   NULL AS submission,
   NULL AS correct,
-  NULL AS sticky,
-  NULL AS auto_complete;
+  NULL AS auto_complete,
+  NULL AS completed_by_subject;
 
 CREATE TRIGGER play_attempt_mutation_insert
 INSTEAD OF INSERT ON play_attempt_mutation
 BEGIN
-  INSERT INTO item_play_attempts (
-    item_id,
+  INSERT INTO task_play_attempts (
+    task_alias,
     occurs_on,
     card_index,
     submission,
     correct
   )
   VALUES (
-    NEW.item_id,
+    NEW.task_alias,
     NEW.attempt_occurs_on,
     NEW.card_index,
     NEW.submission,
     NEW.correct
   );
 
-  UPDATE item_play_card_states
+  UPDATE task_play_card_states
   SET
     coach_feedback = NULL,
     updated_at = datetime('now')
   WHERE NEW.correct = 1
-    AND item_id = NEW.item_id
+    AND task_alias = NEW.task_alias
     AND card_index = NEW.card_index
     AND occurs_on <= NEW.completion_occurs_on;
 
-  DELETE FROM item_submissions
-  WHERE NEW.auto_complete = 1
-    AND item_id = NEW.item_id
-    AND (NEW.sticky = 1 OR occurs_on = NEW.completion_occurs_on);
-
-  INSERT OR IGNORE INTO item_completions (item_id, occurs_on, completed_by)
-  SELECT id, NEW.completion_occurs_on, assigner_id
-  FROM items
-  WHERE NEW.auto_complete = 1
-    AND id = NEW.item_id;
+  INSERT OR IGNORE INTO task_completions (task_alias, occurs_on, completed_by_subject)
+  SELECT NEW.task_alias, NEW.completion_occurs_on, NEW.completed_by_subject
+  WHERE NEW.auto_complete = 1;
 END;
 
 DROP TRIGGER IF EXISTS reopen_play_card_mutation_insert;
 DROP VIEW IF EXISTS reopen_play_card_mutation;
 CREATE VIEW reopen_play_card_mutation AS
 SELECT
-  NULL AS item_id,
+  NULL AS task_alias,
   NULL AS occurs_on,
   NULL AS state_occurs_on,
   NULL AS card_index,
   NULL AS coach_feedback,
-  NULL AS sticky,
-  NULL AS is_admin,
-  NULL AS actor_member_id;
+  NULL AS carry_forward;
 
 CREATE TRIGGER reopen_play_card_mutation_insert
 INSTEAD OF INSERT ON reopen_play_card_mutation
 BEGIN
-  DELETE FROM item_submissions
-  WHERE item_id = NEW.item_id
-    AND (NEW.sticky = 1 OR occurs_on = NEW.occurs_on);
-
-  DELETE FROM item_play_attempts
-  WHERE item_id = NEW.item_id
+  DELETE FROM task_play_attempts
+  WHERE task_alias = NEW.task_alias
     AND card_index = NEW.card_index
-    AND (NEW.sticky = 1 OR occurs_on = NEW.occurs_on);
+    AND (NEW.carry_forward = 1 OR occurs_on = NEW.occurs_on);
 
-  DELETE FROM item_completions
-  WHERE item_id = NEW.item_id
-    AND occurs_on = NEW.occurs_on
-    AND (NEW.is_admin = 1 OR completed_by = NEW.actor_member_id);
+  DELETE FROM task_completions
+  WHERE task_alias = NEW.task_alias
+    AND occurs_on = NEW.occurs_on;
 
-  INSERT INTO item_play_card_states (
-    item_id,
+  INSERT INTO task_play_card_states (
+    task_alias,
     occurs_on,
     card_index,
     first_viewed_at,
     coach_feedback
   )
   VALUES (
-    NEW.item_id,
+    NEW.task_alias,
     NEW.state_occurs_on,
     NEW.card_index,
     NULL,
     NEW.coach_feedback
   )
-  ON CONFLICT(item_id, occurs_on, card_index) DO UPDATE SET
+  ON CONFLICT(task_alias, occurs_on, card_index) DO UPDATE SET
     first_viewed_at = NULL,
     coach_feedback = excluded.coach_feedback,
     updated_at = datetime('now');
@@ -270,583 +155,395 @@ DROP TRIGGER IF EXISTS reset_play_mutation_insert;
 DROP VIEW IF EXISTS reset_play_mutation;
 CREATE VIEW reset_play_mutation AS
 SELECT
-  NULL AS item_id,
+  NULL AS task_alias,
   NULL AS occurs_on,
-  NULL AS sticky;
+  NULL AS carry_forward;
 
 CREATE TRIGGER reset_play_mutation_insert
 INSTEAD OF INSERT ON reset_play_mutation
 BEGIN
-  DELETE FROM item_play_attempts
-  WHERE item_id = NEW.item_id
-    AND (NEW.sticky = 1 OR occurs_on = NEW.occurs_on);
+  DELETE FROM task_play_attempts
+  WHERE task_alias = NEW.task_alias
+    AND (NEW.carry_forward = 1 OR occurs_on = NEW.occurs_on);
 
-  DELETE FROM item_play_card_states
-  WHERE item_id = NEW.item_id
-    AND (NEW.sticky = 1 OR occurs_on = NEW.occurs_on);
+  DELETE FROM task_play_card_states
+  WHERE task_alias = NEW.task_alias
+    AND (NEW.carry_forward = 1 OR occurs_on = NEW.occurs_on);
 END;
 
-DROP TRIGGER IF EXISTS complete_item_mutation_insert;
-DROP VIEW IF EXISTS complete_item_mutation;
-CREATE VIEW complete_item_mutation AS
+DROP TRIGGER IF EXISTS uncomplete_task_mutation_insert;
+DROP VIEW IF EXISTS uncomplete_task_mutation;
+CREATE VIEW uncomplete_task_mutation AS
 SELECT
-  NULL AS item_id,
+  NULL AS task_alias,
   NULL AS occurs_on,
-  NULL AS sticky,
-  NULL AS is_admin,
-  NULL AS actor_member_id;
+  NULL AS carry_forward;
 
-CREATE TRIGGER complete_item_mutation_insert
-INSTEAD OF INSERT ON complete_item_mutation
+CREATE TRIGGER uncomplete_task_mutation_insert
+INSTEAD OF INSERT ON uncomplete_task_mutation
 BEGIN
-  DELETE FROM item_submissions
-  WHERE item_id = NEW.item_id
-    AND (NEW.sticky = 1 OR occurs_on = NEW.occurs_on);
+  DELETE FROM task_completions
+  WHERE task_alias = NEW.task_alias
+    AND occurs_on = NEW.occurs_on;
 
-  INSERT OR IGNORE INTO item_completions (item_id, occurs_on, completed_by)
-  SELECT id, NEW.occurs_on, assigner_id
-  FROM items
-  WHERE id = NEW.item_id
-    AND (NEW.is_admin = 1 OR assigner_id = NEW.actor_member_id);
+  DELETE FROM task_play_attempts
+  WHERE task_alias = NEW.task_alias
+    AND (NEW.carry_forward = 1 OR occurs_on = NEW.occurs_on);
+
+  DELETE FROM task_play_card_states
+  WHERE task_alias = NEW.task_alias
+    AND (NEW.carry_forward = 1 OR occurs_on = NEW.occurs_on);
 END;
 
-DROP TRIGGER IF EXISTS uncomplete_item_mutation_insert;
-DROP VIEW IF EXISTS uncomplete_item_mutation;
-CREATE VIEW uncomplete_item_mutation AS
+DROP TRIGGER IF EXISTS delete_task_app_state_mutation_insert;
+DROP VIEW IF EXISTS delete_task_app_state_mutation;
+CREATE VIEW delete_task_app_state_mutation AS
 SELECT
-  NULL AS item_id,
-  NULL AS occurs_on,
-  NULL AS sticky,
-  NULL AS is_admin,
-  NULL AS actor_member_id;
+  NULL AS task_alias;
 
-CREATE TRIGGER uncomplete_item_mutation_insert
-INSTEAD OF INSERT ON uncomplete_item_mutation
+CREATE TRIGGER delete_task_app_state_mutation_insert
+INSTEAD OF INSERT ON delete_task_app_state_mutation
 BEGIN
-  DELETE FROM item_submissions
-  WHERE item_id = NEW.item_id
-    AND (NEW.sticky = 1 OR occurs_on = NEW.occurs_on);
+  DELETE FROM reward_payouts
+  WHERE task_alias = NEW.task_alias;
 
-  DELETE FROM item_completions
-  WHERE item_id = NEW.item_id
-    AND occurs_on = NEW.occurs_on
-    AND (NEW.is_admin = 1 OR completed_by = NEW.actor_member_id);
+  DELETE FROM task_completions
+  WHERE task_alias = NEW.task_alias;
 
-  DELETE FROM item_play_attempts
-  WHERE item_id = NEW.item_id
-    AND (NEW.sticky = 1 OR occurs_on = NEW.occurs_on);
+  DELETE FROM task_play_artifacts
+  WHERE task_alias = NEW.task_alias;
 
-  DELETE FROM item_play_card_states
-  WHERE item_id = NEW.item_id
-    AND (NEW.sticky = 1 OR occurs_on = NEW.occurs_on);
+  DELETE FROM task_play_attempts
+  WHERE task_alias = NEW.task_alias;
+
+  DELETE FROM task_play_card_states
+  WHERE task_alias = NEW.task_alias;
 END;
 
--- PREP: createItemAtomic
-INSERT INTO create_item_requests (
-  id,
+-- PREP: allocateTaskSequence
+UPDATE task_alias_counter
+SET next_seq = next_seq + 1
+WHERE id = 1
+RETURNING next_seq - 1 AS seq;
+
+-- PREP: listLegacyPlurnkMembers
+SELECT
+  roblox_subject,
+  username,
+  display_name,
+  avatar_url,
+  active
+FROM legacy_plurnk_members
+ORDER BY rowid ASC;
+
+-- PREP: deleteLegacyPlurnkMember
+DELETE FROM legacy_plurnk_members
+WHERE roblox_subject = $robloxSubject;
+
+-- PREP: listLegacyPlurnkItems
+SELECT
+  task_alias,
   emoji,
   title,
   note,
-  assigner_id,
-  assignee_id,
+  assigner_subject,
+  assignee_subject,
   starts_on,
   rrule,
   sticky,
-  reward_recipient_id,
+  reward_recipient_subject,
   reward_amount,
-  reward_cap,
-  play_content
-)
-VALUES (
-  MAX(
-    COALESCE((SELECT seq FROM sqlite_sequence WHERE name = 'items'), 0),
-    COALESCE((SELECT MAX(id) FROM items), 0)
-  ) + 1,
-  $emoji,
-  $title,
-  $note,
-  $assignerId,
-  $assigneeId,
-  $startsOn,
-  $rrule,
-  $sticky,
-  $rewardRecipientId,
-  $rewardAmount,
-  $rewardCap,
-  $playContent
-)
-RETURNING id;
+  latest_submission_on,
+  latest_completion_on,
+  created_at
+FROM legacy_plurnk_items
+ORDER BY rowid ASC;
 
--- PREP: updateItemAtomic
-INSERT INTO update_item_mutation (
-  item_id,
-  assigner_id,
-  is_admin,
+-- PREP: deleteLegacyPlurnkItem
+DELETE FROM legacy_plurnk_items
+WHERE task_alias = $taskAlias;
+
+-- PREP: upsertRewardPayoutAtomic
+INSERT INTO upsert_reward_payout_mutation (
+  task_alias,
   emoji,
   title,
   note,
-  assignee_id,
   starts_on,
-  rrule,
-  sticky,
-  reward_recipient_id,
-  reward_amount,
-  reward_cap,
-  update_play_content,
-  play_content,
-  clear_schedule_history
+  payer_subject,
+  recipient_subject,
+  amount,
+  reward_cap
 )
 VALUES (
-  $itemId,
-  $assignerId,
-  $isAdmin,
+  $taskAlias,
   $emoji,
   $title,
   $note,
-  $assigneeId,
   $startsOn,
-  $rrule,
-  $sticky,
-  $rewardRecipientId,
-  $rewardAmount,
-  $rewardCap,
-  $updatePlayContent,
-  $playContent,
-  $clearScheduleHistory
+  $payerSubject,
+  $recipientSubject,
+  $amount,
+  $rewardCap
 );
+
+-- PREP: deleteRewardPayout
+DELETE FROM reward_payouts
+WHERE task_alias = $taskAlias;
+
+-- PREP: getRewardPayout
+SELECT
+  task_alias,
+  emoji,
+  title,
+  note,
+  starts_on,
+  payer_subject,
+  recipient_subject,
+  amount,
+  created_at
+FROM reward_payouts
+WHERE task_alias = $taskAlias;
+
+-- PREP: listRewardPayouts
+SELECT
+  payout.task_alias,
+  payout.emoji,
+  payout.title,
+  payout.note,
+  payout.starts_on,
+  payout.payer_subject,
+  payout.recipient_subject,
+  payout.amount,
+  (
+    SELECT MAX(completion.occurs_on)
+    FROM task_completions AS completion
+    WHERE completion.task_alias = payout.task_alias
+      AND completion.occurs_on >= payout.starts_on
+      AND completion.occurs_on <= $occursOn
+  ) AS last_completed_on
+FROM reward_payouts AS payout
+WHERE ($recipientSubject IS NULL OR payout.recipient_subject = $recipientSubject)
+ORDER BY payout.starts_on DESC, payout.created_at DESC, payout.task_alias DESC;
+
+-- PREP: recordTaskCompletion
+INSERT INTO task_completions (
+  task_alias,
+  occurs_on,
+  completed_by_subject
+)
+VALUES (
+  $taskAlias,
+  $occursOn,
+  $completedBySubject
+)
+ON CONFLICT(task_alias, occurs_on) DO NOTHING;
+
+-- PREP: getTaskCompletion
+SELECT
+  task_alias,
+  occurs_on,
+  completed_by_subject,
+  completed_at
+FROM task_completions
+WHERE task_alias = $taskAlias
+  AND occurs_on = $occursOn;
+
+-- PREP: hasPriorTaskCompletion
+SELECT 1 AS completed
+FROM task_completions
+WHERE task_alias = $taskAlias
+  AND occurs_on >= $startsOn
+  AND occurs_on < $occursOn
+LIMIT 1;
+
+-- PREP: listTaskCompletionDates
+SELECT occurs_on
+FROM task_completions
+WHERE task_alias = $taskAlias
+  AND occurs_on <= $occursOn
+ORDER BY occurs_on DESC;
+
+-- PREP: listAllCompletionDatesUpTo
+SELECT task_alias, occurs_on
+FROM task_completions
+WHERE occurs_on <= $occursOn
+ORDER BY occurs_on DESC;
+
+-- PREP: getTaskPlayArtifact
+SELECT
+  task_alias,
+  content,
+  updated_at
+FROM task_play_artifacts
+WHERE task_alias = $taskAlias;
+
+-- PREP: listAllTaskPlayArtifacts
+SELECT
+  task_alias,
+  content
+FROM task_play_artifacts;
+
+-- PREP: upsertTaskPlayArtifact
+INSERT INTO task_play_artifacts (
+  task_alias,
+  content
+)
+VALUES (
+  $taskAlias,
+  $content
+)
+ON CONFLICT(task_alias) DO UPDATE SET
+  content = excluded.content,
+  updated_at = datetime('now');
+
+-- PREP: deleteTaskPlayArtifact
+DELETE FROM task_play_artifacts
+WHERE task_alias = $taskAlias;
 
 -- PREP: recordPlayAttemptAtomic
 INSERT INTO play_attempt_mutation (
-  item_id,
+  task_alias,
   attempt_occurs_on,
   completion_occurs_on,
   card_index,
   submission,
   correct,
-  sticky,
-  auto_complete
+  auto_complete,
+  completed_by_subject
 )
 VALUES (
-  $itemId,
+  $taskAlias,
   $attemptOccursOn,
   $completionOccursOn,
   $cardIndex,
   $submission,
   $correct,
-  $sticky,
-  $autoComplete
+  $autoComplete,
+  $completedBySubject
 );
 
 -- PREP: reopenPlayCardAtomic
 INSERT INTO reopen_play_card_mutation (
-  item_id,
+  task_alias,
   occurs_on,
   state_occurs_on,
   card_index,
   coach_feedback,
-  sticky,
-  is_admin,
-  actor_member_id
+  carry_forward
 )
 VALUES (
-  $itemId,
+  $taskAlias,
   $occursOn,
   $stateOccursOn,
   $cardIndex,
   $coachFeedback,
-  $sticky,
-  $isAdmin,
-  $actorMemberId
+  $carryForward
 );
 
 -- PREP: resetPlayAtomic
 INSERT INTO reset_play_mutation (
-  item_id,
+  task_alias,
   occurs_on,
-  sticky
+  carry_forward
 )
 VALUES (
-  $itemId,
+  $taskAlias,
   $occursOn,
-  $sticky
+  $carryForward
 );
 
--- PREP: completeItemAtomic
-INSERT INTO complete_item_mutation (
-  item_id,
+-- PREP: uncompleteTaskAtomic
+INSERT INTO uncomplete_task_mutation (
+  task_alias,
   occurs_on,
-  sticky,
-  is_admin,
-  actor_member_id
+  carry_forward
 )
 VALUES (
-  $itemId,
+  $taskAlias,
   $occursOn,
-  $sticky,
-  $isAdmin,
-  $actorMemberId
+  $carryForward
 );
 
--- PREP: uncompleteItemAtomic
-INSERT INTO uncomplete_item_mutation (
-  item_id,
-  occurs_on,
-  sticky,
-  is_admin,
-  actor_member_id
+-- PREP: deleteTaskAppState
+INSERT INTO delete_task_app_state_mutation (
+  task_alias
 )
 VALUES (
-  $itemId,
-  $occursOn,
-  $sticky,
-  $isAdmin,
-  $actorMemberId
+  $taskAlias
 );
 
--- PREP: getItem
+-- PREP: listTaskPlayAttempts
 SELECT
   id,
-  emoji,
-  title,
-  note,
-  assigner_id,
-  assignee_id,
-  starts_on,
-  rrule,
-  sticky,
-  reward_recipient_id,
-  reward_amount
-FROM items
-WHERE id = $itemId;
-
--- PREP: getVisibleCandidate
-SELECT
-  item.id,
-  item.emoji,
-  item.title,
-  item.note,
-  item.assigner_id,
-  item.assignee_id,
-  item.starts_on,
-  item.rrule,
-  item.sticky,
-  item.reward_recipient_id,
-  item.reward_amount,
-  artifact.content AS play_content,
-  assignee.roblox_subject AS assignee_roblox_subject,
-  assignee.username AS assignee_username,
-  assignee.display_name AS assignee_display_name,
-  assignee.avatar_url AS assignee_avatar_url,
-  assigner.roblox_subject AS assigner_roblox_subject,
-  assigner.username AS assigner_username,
-  assigner.display_name AS assigner_display_name,
-  assigner.avatar_url AS assigner_avatar_url,
-  (
-    SELECT MAX(submission.occurs_on)
-    FROM item_submissions AS submission
-    WHERE submission.item_id = item.id
-      AND submission.occurs_on >= item.starts_on
-      AND submission.occurs_on <= $occursOn
-  ) AS latest_submission_on,
-  completion.item_id AS completion_item_id
-FROM items AS item
-JOIN members AS assignee
-  ON assignee.id = item.assignee_id
-JOIN members AS assigner
-  ON assigner.id = item.assigner_id
-LEFT JOIN item_play_artifacts AS artifact
-  ON artifact.item_id = item.id
-LEFT JOIN item_completions AS completion
-  ON completion.item_id = item.id
-  AND completion.occurs_on = $occursOn
-WHERE item.id = $itemId;
-
--- PREP: listVisibleCandidates
-SELECT
-  item.id,
-  item.emoji,
-  item.title,
-  item.note,
-  item.assigner_id,
-  item.assignee_id,
-  item.starts_on,
-  item.rrule,
-  item.sticky,
-  item.reward_recipient_id,
-  item.reward_amount,
-  artifact.content AS play_content,
-  assignee.roblox_subject AS assignee_roblox_subject,
-  assignee.username AS assignee_username,
-  assignee.display_name AS assignee_display_name,
-  assignee.avatar_url AS assignee_avatar_url,
-  assigner.roblox_subject AS assigner_roblox_subject,
-  assigner.username AS assigner_username,
-  assigner.display_name AS assigner_display_name,
-  assigner.avatar_url AS assigner_avatar_url,
-  (
-    SELECT MAX(submission.occurs_on)
-    FROM item_submissions AS submission
-    WHERE submission.item_id = item.id
-      AND submission.occurs_on >= item.starts_on
-      AND submission.occurs_on <= $occursOn
-  ) AS latest_submission_on,
-  completion.item_id AS completion_item_id
-FROM items AS item
-JOIN members AS assignee
-  ON assignee.id = item.assignee_id
-JOIN members AS assigner
-  ON assigner.id = item.assigner_id
-LEFT JOIN item_play_artifacts AS artifact
-  ON artifact.item_id = item.id
-LEFT JOIN item_completions AS completion
-  ON completion.item_id = item.id
-  AND completion.occurs_on = $occursOn
-WHERE (item.assignee_id = $memberId OR item.assigner_id = $memberId)
+  task_alias,
+  occurs_on,
+  card_index,
+  submission,
+  correct,
+  created_at
+FROM task_play_attempts
+WHERE task_alias = $taskAlias
   AND (
-    item.rrule IS NOT NULL
-    OR item.starts_on >= $occursOn
-    OR NOT EXISTS (
-      SELECT 1
-      FROM item_completions AS prior_completion
-      WHERE prior_completion.item_id = item.id
-        AND prior_completion.occurs_on >= item.starts_on
-        AND prior_completion.occurs_on < $occursOn
-    )
+    ($carryForward = 1 AND occurs_on >= $startsOn AND occurs_on <= $occursOn)
+    OR occurs_on = $occursOn
   )
-ORDER BY item.created_at, item.id;
+ORDER BY id ASC;
 
--- PREP: listAllActiveCandidates
-SELECT
-  item.id,
-  item.emoji,
-  item.title,
-  item.note,
-  item.assigner_id,
-  item.assignee_id,
-  item.starts_on,
-  item.rrule,
-  item.sticky,
-  item.reward_recipient_id,
-  item.reward_amount,
-  artifact.content AS play_content,
-  assignee.roblox_subject AS assignee_roblox_subject,
-  assignee.username AS assignee_username,
-  assignee.display_name AS assignee_display_name,
-  assignee.avatar_url AS assignee_avatar_url,
-  assigner.roblox_subject AS assigner_roblox_subject,
-  assigner.username AS assigner_username,
-  assigner.display_name AS assigner_display_name,
-  assigner.avatar_url AS assigner_avatar_url,
-  (
-    SELECT MAX(submission.occurs_on)
-    FROM item_submissions AS submission
-    WHERE submission.item_id = item.id
-      AND submission.occurs_on >= item.starts_on
-      AND submission.occurs_on <= $occursOn
-  ) AS latest_submission_on,
-  completion.item_id AS completion_item_id
-FROM items AS item
-JOIN members AS assignee
-  ON assignee.id = item.assignee_id
-JOIN members AS assigner
-  ON assigner.id = item.assigner_id
-LEFT JOIN item_play_artifacts AS artifact
-  ON artifact.item_id = item.id
-LEFT JOIN item_completions AS completion
-  ON completion.item_id = item.id
-  AND completion.occurs_on = $occursOn
-WHERE item.rrule IS NOT NULL
-  OR item.starts_on >= $occursOn
-  OR NOT EXISTS (
-    SELECT 1
-    FROM item_completions AS prior_completion
-    WHERE prior_completion.item_id = item.id
-      AND prior_completion.occurs_on >= item.starts_on
-      AND prior_completion.occurs_on < $occursOn
-  )
-ORDER BY item.created_at, item.id;
-
--- PREP: deleteItem
-DELETE FROM items
-WHERE id = $itemId
-  AND assigner_id = $assignerId;
-
--- PREP: deleteItemAdmin
-DELETE FROM items
-WHERE id = $itemId;
-
--- PREP: submitItemOccurrence
-INSERT INTO item_submissions (
-  item_id,
-  occurs_on,
-  submitted_by
-)
+-- PREP: listAllPlayAttemptsUpTo
 SELECT
   id,
-  $occursOn,
-  $submittedBy
-FROM items
-WHERE id = $itemId
-  AND assignee_id = $submittedBy
-  AND assigner_id != $submittedBy
-ON CONFLICT(item_id, occurs_on) DO NOTHING
-RETURNING item_id, occurs_on, submitted_by, submitted_at;
-
--- PREP: unsubmitItemOccurrence
-DELETE FROM item_submissions
-WHERE item_id = $itemId
-  AND occurs_on = $occursOn
-  AND submitted_by = $submittedBy;
-
--- PREP: unsubmitItemForAssignee
-DELETE FROM item_submissions
-WHERE item_id = $itemId
-  AND submitted_by = $submittedBy;
-
--- PREP: clearItemSubmission
-DELETE FROM item_submissions
-WHERE item_id = $itemId
-  AND occurs_on = $occursOn;
-
--- PREP: clearItemSubmissionsForItem
-DELETE FROM item_submissions
-WHERE item_id = $itemId;
-
--- PREP: getItemCompletion
-SELECT
-  item_id,
+  task_alias,
   occurs_on,
-  completed_by,
-  completed_at
-FROM item_completions
-WHERE item_id = $itemId
-  AND occurs_on = $occursOn;
-
--- PREP: listItemCompletionDates
-SELECT occurs_on
-FROM item_completions
-WHERE item_id = $itemId
-  AND occurs_on <= $occursOn
-ORDER BY occurs_on DESC;
-
--- PREP: listCompletionDatesUpTo
-SELECT item_id, occurs_on
-FROM item_completions
+  card_index,
+  submission,
+  correct,
+  created_at
+FROM task_play_attempts
 WHERE occurs_on <= $occursOn
-ORDER BY occurs_on DESC;
+ORDER BY id ASC;
 
--- PREP: listRewardPayoutItems
+-- PREP: listTaskPlayCardStates
 SELECT
-  item.id,
-  item.emoji,
-  item.title,
-  item.note,
-  item.starts_on,
-  item.reward_recipient_id,
-  item.reward_amount,
-  recipient.username AS recipient_username,
-  recipient.display_name AS recipient_display_name,
-  payer.id AS payer_id,
-  payer.username AS payer_username,
-  payer.display_name AS payer_display_name,
-  (
-    SELECT MAX(completion.occurs_on)
-    FROM item_completions AS completion
-    WHERE completion.item_id = item.id
-      AND completion.occurs_on >= item.starts_on
-      AND completion.occurs_on <= $occursOn
-  ) AS last_completed_on
-FROM items AS item
-JOIN members AS recipient
-  ON recipient.id = item.reward_recipient_id
-JOIN members AS payer
-  ON payer.id = item.assignee_id
-WHERE item.reward_recipient_id IS NOT NULL
-  AND item.reward_amount IS NOT NULL
-  AND ($recipientId IS NULL OR item.reward_recipient_id = $recipientId)
-ORDER BY item.starts_on DESC, item.id DESC;
-
--- PREP: listItemPlayAttempts
-SELECT
-  attempt.id,
-  attempt.item_id,
-  attempt.occurs_on,
-  attempt.card_index,
-  attempt.submission,
-  attempt.correct,
-  attempt.created_at
-FROM item_play_attempts AS attempt
-JOIN items AS item
-  ON item.id = attempt.item_id
-WHERE attempt.item_id = $itemId
+  task_alias,
+  occurs_on,
+  card_index,
+  first_viewed_at,
+  coach_feedback
+FROM task_play_card_states
+WHERE task_alias = $taskAlias
   AND (
-    ((item.rrule IS NULL OR item.sticky = 1) AND attempt.occurs_on >= item.starts_on AND attempt.occurs_on <= $occursOn)
-    OR attempt.occurs_on = $occursOn
+    ($carryForward = 1 AND occurs_on >= $startsOn AND occurs_on <= $occursOn)
+    OR occurs_on = $occursOn
   )
-ORDER BY attempt.id ASC;
+ORDER BY card_index ASC, occurs_on DESC;
 
--- PREP: listPlayAttemptsForOccurrence
+-- PREP: listAllPlayCardStatesUpTo
 SELECT
-  attempt.id,
-  attempt.item_id,
-  attempt.occurs_on,
-  attempt.card_index,
-  attempt.submission,
-  attempt.correct,
-  attempt.created_at
-FROM item_play_attempts AS attempt
-JOIN items AS item
-  ON item.id = attempt.item_id
-WHERE ((item.rrule IS NULL OR item.sticky = 1) AND attempt.occurs_on >= item.starts_on AND attempt.occurs_on <= $occursOn)
-   OR attempt.occurs_on = $occursOn
-ORDER BY attempt.id ASC;
+  task_alias,
+  occurs_on,
+  card_index,
+  first_viewed_at,
+  coach_feedback
+FROM task_play_card_states
+WHERE occurs_on <= $occursOn
+ORDER BY task_alias ASC, card_index ASC, occurs_on DESC;
 
--- PREP: listItemPlayCardStates
-SELECT
-  state.item_id,
-  state.occurs_on,
-  state.card_index,
-  state.first_viewed_at,
-  state.coach_feedback
-FROM item_play_card_states AS state
-JOIN items AS item
-  ON item.id = state.item_id
-WHERE state.item_id = $itemId
-  AND (
-    ((item.rrule IS NULL OR item.sticky = 1) AND state.occurs_on >= item.starts_on AND state.occurs_on <= $occursOn)
-    OR state.occurs_on = $occursOn
-  )
-ORDER BY state.card_index ASC, state.occurs_on DESC;
-
--- PREP: listPlayCardStatesForOccurrence
-SELECT
-  state.item_id,
-  state.occurs_on,
-  state.card_index,
-  state.first_viewed_at,
-  state.coach_feedback
-FROM item_play_card_states AS state
-JOIN items AS item
-  ON item.id = state.item_id
-WHERE ((item.rrule IS NULL OR item.sticky = 1) AND state.occurs_on >= item.starts_on AND state.occurs_on <= $occursOn)
-   OR state.occurs_on = $occursOn
-ORDER BY state.item_id ASC, state.card_index ASC, state.occurs_on DESC;
-
--- PREP: recordItemPlayCardView
-INSERT INTO item_play_card_states (
-  item_id,
+-- PREP: recordTaskPlayCardView
+INSERT INTO task_play_card_states (
+  task_alias,
   occurs_on,
   card_index,
   first_viewed_at,
   updated_at
 )
 VALUES (
-  $itemId,
+  $taskAlias,
   $occursOn,
   $cardIndex,
   datetime('now'),
   datetime('now')
 )
-ON CONFLICT(item_id, occurs_on, card_index) DO UPDATE SET
-  first_viewed_at = COALESCE(item_play_card_states.first_viewed_at, excluded.first_viewed_at),
+ON CONFLICT(task_alias, occurs_on, card_index) DO UPDATE SET
+  first_viewed_at = COALESCE(task_play_card_states.first_viewed_at, excluded.first_viewed_at),
   updated_at = datetime('now');

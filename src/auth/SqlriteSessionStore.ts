@@ -45,7 +45,7 @@ export default class SqlriteSessionStore extends session.Store {
     this.#db.setSession
       .run({
         sid,
-        memberId: value.memberId ?? null,
+        actorSubject: value.actorSubject ?? null,
         data: JSON.stringify(value),
         expiresAt,
       })

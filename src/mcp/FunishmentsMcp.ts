@@ -11,8 +11,9 @@ import { loadSkills, nodeSkillFiles } from "@modelcontextprotocol/server/ext/ski
 import type { RequestHandler } from "express";
 import { z } from "zod";
 import { DEFAULT_CHAT_MEDIA_DIR, saveChatMedia } from "../chat/chatMedia.ts";
-import { AppError, InputError } from "../errors.ts";
+import { AppError, InputError, NotFoundError } from "../errors.ts";
 import type Planner from "../planner/Planner.ts";
+import { SCHEDULE_ALIAS_PATTERN } from "../plurnk/PlurnkWorkspace.ts";
 import type { RecurrenceInput, Weekday } from "../recurrence/Recurrence.ts";
 
 export const DEFAULT_MCP_SKILLS_DIR = resolve(import.meta.dirname, "../../skills");
@@ -33,7 +34,7 @@ const RECURRENCE_SCHEMA = z
       .enum(["once", "single-day", "daily", "weekdays", "weekly", "monthly", "yearly"])
       .optional()
       .describe(
-        "Recurrence frequency (defaults to 'once'). 'once' (Until done) stays active on Today until verified and ages off the day after completion; 'single-day' (That day only, stored as FREQ=DAILY;COUNT=1) occurs only on startsOn, expires at midnight without carryover, and ages off the next day; repeating schedules expire daily unless `sticky: true` is set.",
+        "Recurrence frequency (defaults to 'once'). 'once' (Until done) stays active on Today until verified and ages off the day after completion; 'single-day' (That day only) occurs only on startsOn and expires at midnight without carryover; repeating schedules expire daily unless `sticky: true` is set.",
       ),
     interval: z
       .number()
@@ -96,17 +97,7 @@ const RECURRENCE_SCHEMA = z
       .optional()
       .describe("Maximum number of scheduled occurrences (1-999) when endMode is 'count'."),
   })
-  .describe("Task recurrence schedule.");
-
-const STATUS_SCHEMA = z.enum([
-  "assigned-incomplete",
-  "assigned-submitted",
-  "assigned-verified",
-  "assigner-submitted",
-  "assigner-incomplete",
-  "assigner-verified",
-  "assigner-inactive",
-]);
+  .describe("Task recurrence schedule when minting a new Plurnk obligation alongside a Play deck.");
 
 const skillCatalogCache = new Map<string, Promise<SkillCatalog>>();
 
@@ -268,6 +259,13 @@ async function writeWebResponse(
   }
 }
 
+function extractPlurnkCausalActors(extra: unknown): unknown[] | undefined {
+  if (!extra || typeof extra !== "object") return undefined;
+  const mcpReq = (extra as { mcpReq?: { _meta?: Record<string, unknown> } }).mcpReq;
+  const actors = mcpReq?._meta?.plurnkActors;
+  return Array.isArray(actors) && actors.length > 0 ? actors : undefined;
+}
+
 async function runTool(action: () => Promise<unknown>) {
   try {
     const payload = await action();
@@ -317,12 +315,14 @@ function toRecurrencePatch(
   };
 }
 
-function resolveItemId(input: { itemId?: number; id?: number }): number {
-  const resolved = input.itemId ?? input.id;
-  if (typeof resolved !== "number" || !Number.isSafeInteger(resolved) || resolved < 1) {
-    throw new InputError("Provide a positive integer task ID via `itemId` or `id`.");
+function resolveScheduleAlias(raw: string | undefined): string {
+  const trimmed = raw?.trim() ?? "";
+  if (!trimmed || !SCHEDULE_ALIAS_PATTERN.test(trimmed)) {
+    throw new InputError(
+      "Provide a valid Plurnk schedule `alias` matching /^[a-z][a-z0-9-]*$/ (for example 'task-1' or 'morning-piano').",
+    );
   }
-  return resolved;
+  return trimmed;
 }
 
 function previousCalendarDate(dateString: string): string {
@@ -354,144 +354,277 @@ export async function buildFunishmentsMcpServer(
     {
       name: "funishments",
       version: "0.1.0",
-      title: "Funishments",
+      title: "Funishments Play & Rewards",
     },
     {
       extensions: [skills],
     },
   );
 
-  const agentName = planner.agentProfile.displayName;
   const { unit, dailyCap, tomorrowCap } = planner.rewardsConfig;
   const maxRewardSchemaBound = Math.max(1, dailyCap);
 
   server.registerTool(
-    "list_members",
+    "set_play_deck",
     {
-      title: "List Roster Members",
-      description: `List all assignable roster members and ${agentName}'s administrative identity, along with today's calendar date in ${planner.timeZone}.`,
+      title: "Attach or Mint Interactive Play Deck",
+      description:
+        "Attach, replace, or clear (`content: null`) a Magic Markdown Play deck on a Plurnk schedule `alias` (see skill://play/SKILL.md). If `alias` does not exist yet (or is omitted), supplying `title` and `assignee` (`acp://<subject>` or `<subject>`) mints the Plurnk schedule and attaches the Play deck in one call. For general non-Play obligations, actor lookups, and schedule settlement, use Plurnk's native `acp://` directory and `plurnk.schedule`.",
       annotations: {
-        readOnlyHint: true,
+        readOnlyHint: false,
+        destructiveHint: false,
+        idempotentHint: true,
       },
-      inputSchema: z.object({}),
+      inputSchema: z.object({
+        alias: z
+          .string()
+          .optional()
+          .describe(
+            "Target Plurnk schedule alias (`^[a-z][a-z0-9-]*$`, e.g. 'morning-piano' or 'task-1'). Omit when minting a new Play obligation with `title` and `assignee`.",
+          ),
+        content: z
+          .string()
+          .max(32000)
+          .nullable()
+          .describe(
+            'Magic Markdown body for the interactive Play deck (cards separated by `---`, reading passages, `- [x]`/`- [ ]` choices, `<input value="expected">`, `<textarea placeholder="..."></textarea>`), or `null` to remove the deck.',
+          ),
+        title: z
+          .string()
+          .min(1)
+          .max(120)
+          .optional()
+          .describe("Task title (1-120 characters) when minting a new Plurnk schedule."),
+        assignee: z
+          .string()
+          .min(1)
+          .optional()
+          .describe(
+            "Human assignee actor URI or subject (`acp://<subject>` or `<subject>`) when minting a new Plurnk schedule.",
+          ),
+        emoji: z
+          .string()
+          .optional()
+          .describe("Optional single emoji badge when minting a new Plurnk schedule."),
+        note: z
+          .string()
+          .max(1000)
+          .nullable()
+          .optional()
+          .describe(
+            "Optional plain-text contextual note (up to 1,000 characters) when minting a new Plurnk schedule.",
+          ),
+        startsOn: z
+          .string()
+          .optional()
+          .describe(
+            `Optional start date in YYYY-MM-DD format (defaults to today in ${planner.timeZone}) when minting a new Plurnk schedule.`,
+          ),
+        recurrence: RECURRENCE_SCHEMA.optional(),
+        sticky: z
+          .boolean()
+          .optional()
+          .describe(
+            "Optional persistence flag when minting a repeating Plurnk schedule (true keeps missed occurrences active until completed).",
+          ),
+        resetProgress: z
+          .boolean()
+          .optional()
+          .describe(
+            "When true on an existing Play task, clears today's card attempts so the learner starts the updated deck fresh.",
+          ),
+      }),
     },
-    async () =>
+    async (
+      { alias, content, title, assignee, emoji, note, startsOn, recurrence, sticky, resetProgress },
+      extra,
+    ) =>
       runTool(async () => {
-        const [agent, members] = await Promise.all([planner.agent(), planner.assignableMembers()]);
+        const todayDate = planner.todayDate;
+        const causalActors = extractPlurnkCausalActors(extra);
+        const task = await planner.setPlayDeck({
+          alias,
+          content,
+          title,
+          assigneeSubject: assignee,
+          emoji,
+          note,
+          startsOn: normalizeMcpStartsOn(startsOn, todayDate),
+          recurrence: toRecurrencePatch(recurrence),
+          sticky,
+          resetProgress,
+        });
         return {
-          todayDate: planner.todayDate,
-          agent,
-          members,
+          todayDate,
+          ...(causalActors ? { causalActors } : {}),
+          task,
         };
       }),
   );
 
   server.registerTool(
-    "list_tasks",
+    "get_play_task",
     {
-      title: "List Tasks",
+      title: "Inspect Play Deck & Learner Telemetry",
       description:
-        "List tasks on the board. Optionally filter by memberId (tasks assigned to or created by that member), assigneeId, assignerId, status, or whether the task occurs today.",
+        "Inspect an interactive Play task by Plurnk schedule `alias`, returning its Magic Markdown content, mastery score (`firstTryScore`/`gradableCards`), per-card `dwellSeconds`, attempt history, written `<textarea>` responses, and `currentStreak`.",
       annotations: {
         readOnlyHint: true,
       },
       inputSchema: z.object({
-        memberId: z
-          .number()
-          .int()
-          .positive()
-          .optional()
-          .describe("Filter to tasks where this member is the assignee or assigner."),
-        assigneeId: z
-          .number()
-          .int()
-          .positive()
-          .optional()
-          .describe("Filter to tasks assigned to this member ID."),
-        assignerId: z
-          .number()
-          .int()
-          .positive()
-          .optional()
-          .describe("Filter to tasks created/assigned by this member ID."),
-        status: STATUS_SCHEMA.optional().describe(
-          "Filter by task status. When memberId is omitted, statuses are reported from each task assignee's perspective (assigned-incomplete, assigned-submitted, assigned-verified, or assigner-inactive).",
-        ),
-        occursToday: z
-          .boolean()
-          .optional()
-          .describe("Filter to tasks that occur today (true) or do not occur today (false)."),
+        alias: z
+          .string()
+          .min(1)
+          .describe("Plurnk schedule alias of the Play task (e.g. 'task-1' or 'morning-piano')."),
       }),
     },
-    async (filter) =>
-      runTool(async () => ({
-        todayDate: planner.todayDate,
-        tasks: await planner.listTasks(filter, { admin: true }),
-      })),
+    async ({ alias }, extra) =>
+      runTool(async () => {
+        const resolvedAlias = resolveScheduleAlias(alias);
+        const task = await planner.getTask(resolvedAlias, { admin: true });
+        if (!task.hasPlay) {
+          throw new NotFoundError(`Schedule '${resolvedAlias}' does not have a Play deck.`);
+        }
+        const causalActors = extractPlurnkCausalActors(extra);
+        return {
+          todayDate: planner.todayDate,
+          ...(causalActors ? { causalActors } : {}),
+          task,
+        };
+      }),
   );
 
   server.registerTool(
-    "get_task",
+    "list_play_tasks",
     {
-      title: "Get Task",
+      title: "List Active Play Tasks & Telemetry",
       description:
-        "Get a single task by itemId (or id), including its optional plain-text note, recurrence schedule, today's occurrence and verification status, lastCompletedOn, currentStreak, reward metadata, assignee, assigner, and any interactive Play content, mastery score, per-card dwellSeconds, attempt history, and free-text responses.",
+        "List tasks that carry an interactive Play deck, including per-card progress, `dwellSeconds`, and `firstTryScore`. Optionally filter by `assignee` (`acp://<subject>` or `<subject>`) or `occursToday`.",
       annotations: {
         readOnlyHint: true,
       },
       inputSchema: z.object({
-        itemId: z.number().int().positive().optional().describe("The task ID (alias for `id`)."),
-        id: z.number().int().positive().optional().describe("The task ID (alias for `itemId`)."),
+        assignee: z
+          .string()
+          .optional()
+          .describe("Optional assignee actor URI or subject (`acp://<subject>` or `<subject>`)."),
+        occursToday: z
+          .boolean()
+          .optional()
+          .describe("Filter to Play tasks occurring today (true) or inactive today (false)."),
       }),
     },
-    async ({ itemId, id }) =>
-      runTool(async () => ({
-        todayDate: planner.todayDate,
-        task: await planner.getTask(resolveItemId({ itemId, id }), { admin: true }),
-      })),
+    async ({ assignee, occursToday }, extra) =>
+      runTool(async () => {
+        const causalActors = extractPlurnkCausalActors(extra);
+        return {
+          todayDate: planner.todayDate,
+          ...(causalActors ? { causalActors } : {}),
+          tasks: await planner.listTasks(
+            {
+              assigneeSubject: assignee,
+              occursToday,
+              hasPlay: true,
+            },
+            { admin: true },
+          ),
+        };
+      }),
+  );
+
+  server.registerTool(
+    "reopen_play_card",
+    {
+      title: "Reopen Single Play Card for Coaching",
+      description:
+        "Reopen one specific card of a Play deck by Plurnk schedule `alias` (preserving all other solved cards intact), attach targeted coaching `feedback` shown at the top of that card, revert today's verification, and reopen the Plurnk schedule status to `open`.",
+      annotations: {
+        readOnlyHint: false,
+        destructiveHint: false,
+        idempotentHint: true,
+      },
+      inputSchema: z.object({
+        alias: z
+          .string()
+          .min(1)
+          .describe("Plurnk schedule alias of the Play task (e.g. 'task-1' or 'morning-piano')."),
+        cardNumber: z
+          .number()
+          .int()
+          .positive()
+          .optional()
+          .describe("1-based card number to reopen (e.g. `3` for Card 3)."),
+        cardIndex: z
+          .number()
+          .int()
+          .min(0)
+          .optional()
+          .describe("0-based card index to reopen (alternative to `cardNumber`)."),
+        feedback: z
+          .string()
+          .min(1)
+          .max(1000)
+          .describe(
+            "Coaching feedback Markdown displayed as an alert banner on the reopened card.",
+          ),
+      }),
+    },
+    async ({ alias, cardNumber, cardIndex, feedback }, extra) =>
+      runTool(async () => {
+        const causalActors = extractPlurnkCausalActors(extra);
+        return {
+          todayDate: planner.todayDate,
+          ...(causalActors ? { causalActors } : {}),
+          task: await planner.reopenPlayCard(
+            resolveScheduleAlias(alias),
+            { cardNumber, cardIndex, feedback },
+            { admin: true },
+          ),
+        };
+      }),
   );
 
   server.registerTool(
     "get_reward_ledger",
     {
       title: "Get Reward Ledger",
-      description: `Read the SQLite-authoritative ${unit} reward ledger (today's ${dailyCap} ${unit} cap, tomorrow's ${tomorrowCap} ${unit} pre-bank cap, unsettled 1-tap payouts, and recently settled payouts). Use this instead of external trackers or manual date/cap arithmetic.`,
+      description: `Read the SQLite-authoritative ${unit} reward ledger (today's ${dailyCap} ${unit} cap, tomorrow's ${tomorrowCap} ${unit} pre-bank cap, unsettled 1-tap payouts, and recently settled payouts).`,
       annotations: {
         readOnlyHint: true,
       },
       inputSchema: z.object({
-        recipientId: z
-          .number()
-          .int()
-          .positive()
+        recipient: z
+          .string()
           .optional()
-          .describe("Optional recipient member ID to filter the reward ledger."),
+          .describe(
+            "Optional recipient actor URI or subject (`acp://<subject>` or `<subject>`) to filter the ledger.",
+          ),
       }),
     },
-    async ({ recipientId }) => runTool(async () => planner.getRewardLedger(recipientId)),
+    async ({ recipient }) => runTool(async () => planner.getRewardLedger(recipient)),
   );
 
   server.registerTool(
     "issue_reward",
     {
       title: "Issue Reward Payout",
-      description: `Atomically issue a 1-tap persistent ${unit} payout task on the disbursing member's board while enforcing the ${dailyCap} ${unit}/day cap and ${tomorrowCap} ${unit} tomorrow pre-bank cap in SQLite. Automatically schedules today when room remains, falls back to tomorrow's pre-bank slot when today is full, and returns both the created task and updated ledger in one call.`,
+      description: `Atomically issue a 1-tap persistent ${unit} payout schedule on the disbursing member's Plurnk board while enforcing the ${dailyCap} ${unit}/day cap and ${tomorrowCap} ${unit} tomorrow pre-bank cap in SQLite. Schedules today when room remains, falls back to tomorrow's pre-bank slot when today is full, and returns both the minted task and updated ledger.`,
       annotations: {
         readOnlyHint: false,
         destructiveHint: false,
       },
       inputSchema: z.object({
-        recipientId: z
-          .number()
-          .int()
-          .positive()
-          .describe(`Human roster member ID earning the ${unit} reward.`),
-        payerId: z
-          .number()
-          .int()
-          .positive()
+        recipient: z
+          .string()
+          .min(1)
           .describe(
-            "Human roster member ID disbursing the payout (assigned 1-tap Green checkoff).",
+            `Human roster actor URI or subject (\`acp://<subject>\` or \`<subject>\`) earning the ${unit} reward.`,
+          ),
+        payer: z
+          .string()
+          .min(1)
+          .describe(
+            "Human roster actor URI or subject (`acp://<subject>` or `<subject>`) disbursing the payout (assigned 1-tap Green checkoff).",
           ),
         amount: z
           .number()
@@ -512,11 +645,13 @@ export async function buildFunishmentsMcpServer(
           .max(1000)
           .nullable()
           .optional()
-          .describe("Optional concise context note on the payout task (up to 1,000 characters)."),
+          .describe(
+            "Optional concise context note on the payout obligation (up to 1,000 characters).",
+          ),
         emoji: z
           .string()
           .optional()
-          .describe("Optional single emoji badge for the payout task (defaults to '💰')."),
+          .describe("Optional single emoji badge for the payout obligation (defaults to '💰')."),
         startsOn: z
           .string()
           .optional()
@@ -525,11 +660,11 @@ export async function buildFunishmentsMcpServer(
           ),
       }),
     },
-    async ({ recipientId, payerId, amount, title, note, emoji, startsOn }) =>
+    async ({ recipient, payer, amount, title, note, emoji, startsOn }) =>
       runTool(async () =>
         planner.issueReward({
-          recipientId,
-          payerId,
+          recipientSubject: recipient,
+          payerSubject: payer,
           amount,
           title,
           note,
@@ -540,393 +675,11 @@ export async function buildFunishmentsMcpServer(
   );
 
   server.registerTool(
-    "create_task",
-    {
-      title: "Create Task",
-      description: `Create a new task on the board. Defaults to ${agentName} as the assigner for 2-step Stoplight verification (Red -> Orange -> Green); the assignee's submission or Play completion on an agent-assigned task wakes ${agentName} in chat. Pass assignerId = assigneeId on payouts or self-directed tasks for 1-tap Green completion that does not wake ${agentName} (read lastCompletedOn instead). Provide \`content\` (Magic Markdown; see skill://play/SKILL.md) to attach an interactive Play activity accessible at /play/<itemId>.`,
-      annotations: {
-        readOnlyHint: false,
-        destructiveHint: false,
-      },
-      inputSchema: z.object({
-        title: z.string().min(1).max(120).describe("Task title (1-120 characters)."),
-        assigneeId: z
-          .number()
-          .int()
-          .positive()
-          .describe(
-            "ID of the human roster member from list_members.members assigned to complete the task (never agent.id).",
-          ),
-        assignerId: z
-          .number()
-          .int()
-          .positive()
-          .optional()
-          .describe(
-            `Optional assigner member ID. Omit to assign as ${agentName} for 2-step verification, or set equal to assigneeId for 1-tap self-completion.`,
-          ),
-        emoji: z
-          .string()
-          .optional()
-          .describe("Optional single emoji badge for the task. Omit to choose a random emoji."),
-        note: z
-          .string()
-          .max(1000)
-          .nullable()
-          .optional()
-          .describe(
-            "Optional plain-text contextual note (up to 1,000 characters) visible on Play and the editor.",
-          ),
-        startsOn: z
-          .string()
-          .optional()
-          .describe(
-            `Optional start date in YYYY-MM-DD format. Omit to start today in ${planner.timeZone}.`,
-          ),
-        recurrence: RECURRENCE_SCHEMA.optional(),
-        sticky: z
-          .boolean()
-          .optional()
-          .describe(
-            "Optional persistence rule for repeating tasks. False (default for repeating habits) expires at midnight if missed; true keeps a missed occurrence active on Today until verified. Always true for repeat 'once' and false for 'single-day'.",
-          ),
-        content: z
-          .string()
-          .max(32000)
-          .nullable()
-          .optional()
-          .describe(
-            'Optional Magic Markdown body for an interactive Play activity (cards separated by `---`, reading passages automatically available as open-book reference on subsequent checks, single- or multi-select `- [x]`/`- [ ]` choices, `<input value="expected">`, `<textarea placeholder="..."></textarea>`). Consult skill://play/SKILL.md.',
-          ),
-        rewardRecipientId: z
-          .number()
-          .int()
-          .positive()
-          .nullable()
-          .optional()
-          .describe(
-            "Optional reward recipient member ID (prefer `issue_reward` for standard payouts).",
-          ),
-        rewardAmount: z
-          .number()
-          .int()
-          .min(1)
-          .max(maxRewardSchemaBound)
-          .nullable()
-          .optional()
-          .describe(`Optional ${unit} payout amount paired with \`rewardRecipientId\`.`),
-      }),
-    },
-    async ({
-      title,
-      assigneeId,
-      assignerId,
-      emoji,
-      note,
-      startsOn,
-      recurrence,
-      sticky,
-      content,
-      rewardRecipientId,
-      rewardAmount,
-    }) =>
-      runTool(async () => {
-        const todayDate = planner.todayDate;
-        return {
-          todayDate,
-          task: await planner.createTask(
-            {
-              title,
-              assigneeId,
-              emoji,
-              note,
-              startsOn: normalizeMcpStartsOn(startsOn, todayDate),
-              recurrence: toRecurrencePatch(recurrence),
-              sticky,
-              content,
-              rewardRecipientId,
-              rewardAmount,
-            },
-            { admin: true, assignerId },
-          ),
-        };
-      }),
-  );
-
-  server.registerTool(
-    "update_task",
-    {
-      title: "Update Task",
-      description:
-        "Edit or update an existing task by itemId (or id). Only provided fields are modified; omitted fields preserve their existing values. Pass `note` to set or update the plain-text note (or null/empty string to clear it). Pass `sticky` to toggle whether a repeating task stays active on Today until done if missed. Pass `content` to set or update the task's interactive Play Magic Markdown (or null/empty string to remove it).",
-      annotations: {
-        readOnlyHint: false,
-        destructiveHint: false,
-        idempotentHint: true,
-      },
-      inputSchema: z.object({
-        itemId: z
-          .number()
-          .int()
-          .positive()
-          .optional()
-          .describe("The ID of the task to update (alias for `id`)."),
-        id: z
-          .number()
-          .int()
-          .positive()
-          .optional()
-          .describe("The ID of the task to update (alias for `itemId`)."),
-        title: z.string().min(1).max(120).optional().describe("Updated task title."),
-        assigneeId: z
-          .number()
-          .int()
-          .positive()
-          .optional()
-          .describe(
-            "Updated assignee human roster member ID from list_members.members (never agent.id).",
-          ),
-        emoji: z.string().optional().describe("Updated single emoji badge for the task."),
-        note: z
-          .string()
-          .max(1000)
-          .nullable()
-          .optional()
-          .describe(
-            "Updated plain-text contextual note (up to 1,000 characters; pass null or empty string to clear).",
-          ),
-        startsOn: z.string().optional().describe("Updated start date in YYYY-MM-DD format."),
-        recurrence: RECURRENCE_SCHEMA.optional(),
-        sticky: z
-          .boolean()
-          .optional()
-          .describe(
-            "Updated persistence rule for repeating tasks (true = stays on Today until done if missed; false = expires at midnight).",
-          ),
-        content: z
-          .string()
-          .max(32000)
-          .nullable()
-          .optional()
-          .describe(
-            "Updated Magic Markdown body for an interactive Play activity (or null to clear). Consult skill://play/SKILL.md.",
-          ),
-        rewardRecipientId: z
-          .number()
-          .int()
-          .positive()
-          .nullable()
-          .optional()
-          .describe("Updated reward recipient member ID (or null to clear)."),
-        rewardAmount: z
-          .number()
-          .int()
-          .min(1)
-          .max(maxRewardSchemaBound)
-          .nullable()
-          .optional()
-          .describe(`Updated ${unit} payout amount (or null to clear).`),
-      }),
-    },
-    async ({
-      itemId,
-      id,
-      title,
-      assigneeId,
-      emoji,
-      note,
-      startsOn,
-      recurrence,
-      sticky,
-      content,
-      rewardRecipientId,
-      rewardAmount,
-    }) =>
-      runTool(async () => ({
-        todayDate: planner.todayDate,
-        task: await planner.updateTask(
-          resolveItemId({ itemId, id }),
-          {
-            title,
-            assigneeId,
-            emoji,
-            note,
-            startsOn,
-            recurrence: toRecurrencePatch(recurrence),
-            sticky,
-            content,
-            rewardRecipientId,
-            rewardAmount,
-          },
-          { admin: true },
-        ),
-      })),
-  );
-
-  server.registerTool(
-    "complete_task",
-    {
-      title: "Complete Task",
-      description:
-        "Approve/verify and mark a task's occurrence for today as completed (green), clearing any pending orange submission.",
-      annotations: {
-        readOnlyHint: false,
-        destructiveHint: false,
-        idempotentHint: true,
-      },
-      inputSchema: z.object({
-        itemId: z
-          .number()
-          .int()
-          .positive()
-          .optional()
-          .describe("The ID of the task to mark complete today (alias for `id`)."),
-        id: z
-          .number()
-          .int()
-          .positive()
-          .optional()
-          .describe("The ID of the task to mark complete today (alias for `itemId`)."),
-      }),
-    },
-    async ({ itemId, id }) =>
-      runTool(async () => ({
-        todayDate: planner.todayDate,
-        task: await planner.completeTask(resolveItemId({ itemId, id }), { admin: true }),
-      })),
-  );
-
-  server.registerTool(
-    "reopen_play_card",
-    {
-      title: "Reopen Single Play Card for Coaching",
-      description:
-        "Reopen one specific card of a Play deck (preserving all other solved cards intact), attach targeted coaching feedback shown at the top of that card, and return today's task status to incomplete (red) so the learner can revise a rushed reading or incomplete free-text answer without losing earlier progress.",
-      annotations: {
-        readOnlyHint: false,
-        destructiveHint: false,
-        idempotentHint: true,
-      },
-      inputSchema: z.object({
-        itemId: z
-          .number()
-          .int()
-          .positive()
-          .optional()
-          .describe("The Play task ID (alias for `id`)."),
-        id: z
-          .number()
-          .int()
-          .positive()
-          .optional()
-          .describe("The Play task ID (alias for `itemId`)."),
-        cardNumber: z
-          .number()
-          .int()
-          .positive()
-          .optional()
-          .describe("1-based card number to reopen (e.g. `5` for Card 5)."),
-        cardIndex: z
-          .number()
-          .int()
-          .min(0)
-          .optional()
-          .describe("0-based card index to reopen (alternative to `cardNumber`)."),
-        feedback: z
-          .string()
-          .min(1)
-          .max(1000)
-          .describe(
-            "Coaching feedback Markdown displayed as an alert banner on the reopened card.",
-          ),
-      }),
-    },
-    async ({ itemId, id, cardNumber, cardIndex, feedback }) =>
-      runTool(async () => ({
-        todayDate: planner.todayDate,
-        task: await planner.reopenPlayCard(
-          resolveItemId({ itemId, id }),
-          { cardNumber, cardIndex, feedback },
-          { admin: true },
-        ),
-      })),
-  );
-
-  server.registerTool(
-    "uncomplete_task",
-    {
-      title: "Uncomplete Task",
-      description:
-        "Unmark today's completion or pending orange submission for a task (and reset today's Play attempts if it is a Play task), returning it to red incomplete status so the assignee can redo it.",
-      annotations: {
-        readOnlyHint: false,
-        destructiveHint: false,
-        idempotentHint: true,
-      },
-      inputSchema: z.object({
-        itemId: z
-          .number()
-          .int()
-          .positive()
-          .optional()
-          .describe("The ID of the task to mark incomplete today (alias for `id`)."),
-        id: z
-          .number()
-          .int()
-          .positive()
-          .optional()
-          .describe("The ID of the task to mark incomplete today (alias for `itemId`)."),
-      }),
-    },
-    async ({ itemId, id }) =>
-      runTool(async () => ({
-        todayDate: planner.todayDate,
-        task: await planner.uncompleteTask(resolveItemId({ itemId, id }), { admin: true }),
-      })),
-  );
-
-  server.registerTool(
-    "delete_task",
-    {
-      title: "Delete Task",
-      description: "Permanently remove a task and its completion history from the board.",
-      annotations: {
-        readOnlyHint: false,
-        destructiveHint: true,
-      },
-      inputSchema: z.object({
-        itemId: z
-          .number()
-          .int()
-          .positive()
-          .optional()
-          .describe("The ID of the task to delete (alias for `id`)."),
-        id: z
-          .number()
-          .int()
-          .positive()
-          .optional()
-          .describe("The ID of the task to delete (alias for `itemId`)."),
-      }),
-    },
-    async ({ itemId, id }) =>
-      runTool(async () => {
-        const resolvedId = resolveItemId({ itemId, id });
-        await planner.deleteTask(resolvedId, { admin: true });
-        return {
-          todayDate: planner.todayDate,
-          deleted: true,
-          itemId: resolvedId,
-        };
-      }),
-  );
-
-  server.registerTool(
     "save_chat_media",
     {
-      title: "Save Chat Media Image",
+      title: "Save Play or Chat Media Image",
       description:
-        "Save an image (.png, .jpg, .jpeg, .gif, .webp, or .svg) into the local chat media directory so it can be embedded in chat messages or Play cards as ![alt](/chat/media/<filename>). Provide exactly one of svg, base64, or sourceUrl.",
+        "Save an image (.png, .jpg, .jpeg, .gif, .webp, or .svg) into the local media directory so it can be embedded in Play reading cards or chat messages as ![alt](/chat/media/<filename>). Provide one of svg, base64, or sourceUrl.",
       annotations: {
         readOnlyHint: false,
         destructiveHint: false,
@@ -972,18 +725,17 @@ export async function buildFunishmentsMcpServer(
   );
 
   server.registerResource(
-    "funishments-tasks",
-    "mcp:///tasks",
+    "funishments-play-and-rewards",
+    "mcp:///play-and-rewards",
     {
-      title: "Funishments Task Board Snapshot",
-      description: `Current snapshot of assignable roster members, ${agentName}, active tasks, and the reward ledger.`,
+      title: "Funishments Play Decks & Reward Ledger Snapshot",
+      description:
+        "Current snapshot of active Magic Markdown Play tasks and the SQLite-capped reward ledger.",
       mimeType: "application/json",
     },
     async (uri) => {
-      const [agent, members, tasks, rewardLedger] = await Promise.all([
-        planner.agent(),
-        planner.assignableMembers(),
-        planner.listTasks({}, { admin: true }),
+      const [playTasks, rewardLedger] = await Promise.all([
+        planner.listTasks({ hasPlay: true }, { admin: true }),
         planner.getRewardLedger(),
       ]);
       return {
@@ -994,9 +746,7 @@ export async function buildFunishmentsMcpServer(
             text: JSON.stringify(
               {
                 todayDate: planner.todayDate,
-                agent,
-                members,
-                tasks,
+                playTasks,
                 rewardLedger,
               },
               null,

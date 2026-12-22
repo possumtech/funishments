@@ -1,5 +1,5 @@
 import { InputError } from "../errors.ts";
-import type { ItemInput } from "../planner/Planner.ts";
+import { type ItemInput, normalizePrincipalSubject } from "../planner/Planner.ts";
 import type {
   EndMode,
   MonthlyMode,
@@ -134,8 +134,18 @@ export function parseRecurrenceFields(value: unknown): {
 
 export function parseItemForm(value: unknown): ItemInput {
   const body = record(value);
-  const assigneeId = Number(stringField(body, "assignee_id"));
-  if (!Number.isSafeInteger(assigneeId) || assigneeId < 1) {
+  const rawAssignee = body.assignee_subject ?? body.assignee ?? body.assignee_id;
+  if (typeof rawAssignee !== "string") {
+    throw new InputError("The assignee_subject field is required.");
+  }
+  const assigneeSubject = normalizePrincipalSubject(rawAssignee);
+  if (
+    !assigneeSubject ||
+    assigneeSubject.length > 128 ||
+    assigneeSubject.startsWith("agent:") ||
+    assigneeSubject.startsWith("session://") ||
+    /[\s/?#\\]/u.test(assigneeSubject)
+  ) {
     throw new InputError("The assignee must be a family member.");
   }
 
@@ -151,7 +161,7 @@ export function parseItemForm(value: unknown): ItemInput {
     title: stringField(body, "title"),
     emoji: stringField(body, "emoji", ""),
     note: optionalNoteField(body, "note"),
-    assigneeId,
+    assigneeSubject,
     startsOn,
     recurrence,
     sticky,

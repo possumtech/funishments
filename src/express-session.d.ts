@@ -3,7 +3,7 @@ import type { OAuthTransaction } from "./auth/IdentityProvider.ts";
 
 declare module "express-session" {
   interface SessionData {
-    memberId?: number;
+    actorSubject?: string;
     csrfToken?: string;
     oauthTransaction?: OAuthTransaction;
   }

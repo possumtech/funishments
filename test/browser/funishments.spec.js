@@ -341,7 +341,7 @@ test("one enhanced stack reflects both sides of an assignment", async ({ browser
   await expect(alice.locator('textarea[name="content"]')).toHaveCount(0);
   await expect(alice.getByLabel("Stay until done if missed")).toBeChecked();
   await expect(alice.getByLabel("Note")).toHaveValue("Pages 42-45\nOdd problems only");
-  const practiceItemId = Number(new URL(alice.url()).pathname.split("/")[2]);
+  const practiceAlias = new URL(alice.url()).pathname.split("/")[2];
   const deleteDialog = alice.locator("[data-delete-dialog]");
   await expect(deleteDialog).toBeHidden();
   await alice.locator("[data-delete-item]").click();
@@ -349,8 +349,8 @@ test("one enhanced stack reflects both sides of an assignment", async ({ browser
   await expect(deleteDialog).toContainText("Delete Practice multiplication?");
   await deleteDialog.getByRole("button", { name: "Cancel" }).click();
   await expect(deleteDialog).toBeHidden();
-  await callMcpTool(alice.url(), "update_task", {
-    itemId: practiceItemId,
+  await callMcpTool(alice.url(), "set_play_deck", {
+    alias: practiceAlias,
     content: [
       "What is 7 × 8?",
       "- [ ] 54",
@@ -417,8 +417,8 @@ test("one enhanced stack reflects both sides of an assignment", async ({ browser
   await expect(bobVerified.getByText("Practice multiplication")).toBeVisible();
   await expect(bobVerified.locator("[data-item-streak]")).toHaveText("🔥 1");
 
-  await callMcpTool(alice.url(), "update_task", {
-    itemId: practiceItemId,
+  await callMcpTool(alice.url(), "set_play_deck", {
+    alias: practiceAlias,
     content: null,
   });
   await alice.reload();

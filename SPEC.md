@@ -3,51 +3,101 @@
 ## Product Boundary
 
 Funishments is a self-hosted daily accountability, interactive study, and
-coaching application for a closed allowlisted roster. It is not a general
-calendar, multi-tenant SaaS, or role-hierarchy manager. Every domain item is
-scheduled by local calendar date in the configured IANA timezone
-(`FUNISHMENTS_TIME_ZONE`, defaulting to `UTC`), progresses from incomplete
-(optionally through assignee submission) to verified, and may carry an
+coaching application for a closed allowlisted roster, built as an idiomatic
+application over [Plurnk](https://github.com/plurnk/plurnk-service) ACP (`v14.1+`).
+It is not a general calendar, multi-tenant SaaS, or role-hierarchy manager.
+Every obligation is scheduled by local calendar date in the configured IANA
+timezone (`FUNISHMENTS_TIME_ZONE`, defaulting to `UTC`), progresses from
+`open` (optionally through assignee `review`) to `done`, and may carry an
 interactive Magic Markdown Play deck paired with per-member coaching in Chat.
 
-## Item Invariants
+## Plurnk-Native Division of Authority
 
-- Every item has one immutable assigner and one mutable human assignee.
-- Any active human roster member may assign an item to any active human roster
-  member, including themselves.
-- Only the immutable assigner (or the administrative `/mcp` surface) may verify
-  (`complete`), `uncomplete`, edit, or delete an item.
-- When `assigneeId !== assignerId` on a non-Play item, the assignee may submit an
-  active occurrence for approval (`assigned-incomplete` $\leftrightarrow$
-  `assigned-submitted`) and cannot mark it verified directly.
-- Date-only scheduling (`rrule`):
-  - Persistent single-occurrence items (`repeat: "once"`, `rrule IS NULL`,
-    `sticky = true`) remain active on Today from `startsOn` until verified, stay
-    visible as verified all day on completion date `D` (`lastCompletedOn = D`),
-    and age off Today and `list_tasks` on `D + 1`.
-  - Expiring single-day items (`repeat: "single-day"`, `FREQ=DAILY;COUNT=1`,
-    `sticky = false`) occur only on `startsOn` and expire at midnight without
-    carryover.
+Funishments delegates general actor identity, obligation scheduling, bilateral
+status permissions, and per-actor chat multiplexing directly to Plurnk rather
+than maintaining shadow roster or task tables:
+
+- **Roster Directory (`workspace.actors`, RFC 7643 SCIM 2.0 `User`)**:
+  - Human members live in Plurnk's workspace actor directory as SCIM 2.0 `User`
+    records (`acp://<robloxSubject>`).
+  - On startup and login, Funishments synchronizes `FUNISHMENTS_ROSTER_SUBJECTS`
+    with `workspace.actors` via partial SCIM updates (`client.actors.patch`,
+    `active: true` for allowlisted subjects, `active: false` for removed
+    subjects), preserving operator-curated SCIM attributes and URI-namespaced
+    extensions without read-before-write round-trips.
+  - The coaching agent is addressed natively as `session://<agentSessionName>`
+    and never pollutes `workspace.actors` with synthetic non-human SCIM rows.
+- **Obligations & Active Occurrence State (`workspace.schedule`)**:
+  - Every task is a Plurnk `workspace.schedule` definition keyed by its
+    schedule `alias` (`owner`: `acp://<subject>` or `session://<agent>`,
+    `assignee`: `acp://<subject>`).
+  - Schedules use RFC 5545 `VALUE=DATE` rules (`DTSTART;VALUE=DATE:YYYYMMDD`
+    with `RRULE:...` and optional `UNTIL=YYYYMMDD` or `COUNT` bounds) plus
+    `sticky: boolean`, `title`, optional plain-text `description` (`note`), and
+    `funishments:*` vendor extensions (`funishments:emoji`,
+    `funishments:createdAt`, `funishments:rewardRecipient`,
+    `funishments:rewardAmount`).
+  - Obligations authored directly by the agent via `plurnk.schedule` without
+    `funishments:*` vendor extensions render seamlessly on Today whenever
+    `assignee` names an active `acp://<subject>` member; internal agent
+    housekeeping crons without a human `acp://<subject>` assignee stay off the
+    household board.
+  - Human form mutations delegate `{ actor: "<subject>" }` to Plurnk so Plurnk
+    enforces bilateral `(owner, assignee)` schedule permissions natively.
+- **Funishments SQLite (`@possumtech/sqlrite` v7 over `node:sqlite`)**:
+  - Stores strictly Funishments-owned relational state: HTTP `sessions` keyed by
+    `actor_subject`, historical `task_completions` (auto-reconciled with Plurnk
+    `detail.status === "done"` / `doneAt` to compute multi-day `🔥 N` streaks),
+    trigger-enforced `reward_payouts` daily/tomorrow cap rows, Magic Markdown
+    Play state (`task_play_artifacts`, `task_play_attempts`,
+    `task_play_card_states`) keyed by schedule `alias`, monotonic
+    `task_alias_counter`, and automatic one-time `001` $\to$ `002` cutover
+    staging from legacy v1 SQLite databases into Plurnk `workspace.actors` and
+    `workspace.schedule`.
+
+## Obligation Invariants
+
+- Every obligation has one immutable `owner` (assigner) and one mutable human
+  `assignee` (`acp://<subject>`).
+- Any active human roster member may assign an obligation to any active human
+  roster member, including themselves.
+- Only the immutable `owner` (or steward authority) may verify (`status: "done"`),
+  reopen (`status: "open"`), edit, or delete an obligation.
+- When `assignee !== owner` on a non-Play obligation, the assignee may submit an
+  active occurrence for review (`open` $\leftrightarrow$ `review`;
+  `assigned-incomplete` $\leftrightarrow$ `assigned-submitted`) and cannot mark
+  it `done` directly.
+- Date-only scheduling (`@plurnk/plurnk-schedule/rules`):
+  - Persistent single-occurrence obligations (`repeat: "once"`, bare RFC 5545
+    `DTSTART;VALUE=DATE:YYYYMMDD`, `sticky = true`) remain active on Today from
+    `startsOn` until verified, stay visible as verified all day on completion
+    date `D` (`lastCompletedOn = D`), and age off Today on `D + 1`.
+  - Expiring single-day obligations (`repeat: "single-day"`, bare RFC 5545
+    `DTSTART;VALUE=DATE:YYYYMMDD`, `sticky = false`) occur only on `startsOn`
+    and expire at midnight without carryover.
   - Repeating schedules (`daily`, `weekdays`, `weekly`, `monthly`, `yearly`,
-    with optional `UNTIL` or `COUNT` bounds) default to `sticky = false`
-    (expiring each night) and may opt into `sticky = true` (`Stay until done if
-    missed`) for standing obligations that carry across midnight until verified
-    and collapse overlapping missed cycles into one active row.
-  - Consecutive fulfilled occurrences derive `currentStreak`; multi-occurrence
-    repeating items render a `🔥 N` streak badge.
-- Optional plain-text `note` (trimmed, up to 1,000 characters) is editable in
-  the item form and over `/mcp` without resetting submissions, completions,
-  streaks, or Play progress. Today rows stay single-line; non-assigner assignees
-  receive a trailing `🗒️` link to `/items/:id` when a note is present, and Play
-  decks display any note in the deck header.
-- Optional structured reward payout metadata (`rewardRecipientId`,
-  `rewardAmount`) is supported on persistent one-time (`repeat: "once"`) items.
-  SQLite triggers atomically enforce `FUNISHMENTS_REWARD_DAILY_CAP` on
-  `todayDate` and `FUNISHMENTS_REWARD_TOMORROW_CAP` on `todayDate + 1` (refusing
-  pre-banking two or more days ahead).
-- Optional Magic Markdown Play decks (`item_play_artifacts`) are authored and
-  updated exclusively over `/mcp` (`skill://play/SKILL.md`) and rendered at
-  `/play/:itemId`:
+    with optional `UNTIL=YYYYMMDD` or `COUNT` bounds) default to
+    `sticky = false` (expiring each night) and may opt into `sticky = true`
+    (`Stay until done if missed`) for standing obligations that carry across
+    midnight until verified and collapse overlapping missed cycles into one
+    active row.
+  - Consecutive fulfilled occurrences in `task_completions` derive
+    `currentStreak`; multi-occurrence repeating items render a `🔥 N` streak
+    badge.
+- Optional plain-text `note` (`description`, trimmed, up to 1,000 characters) is
+  editable in the item form and via `plurnk.schedule` without resetting review
+  status, completions, streaks, or Play progress. Today rows stay single-line;
+  non-assigner assignees receive a trailing `🗒️` link to `/items/:alias` when a
+  note is present, and Play decks display any note in the deck header.
+- Optional structured reward payout metadata (`funishments:rewardRecipient`,
+  `funishments:rewardAmount`, mirrored in `reward_payouts`) is supported on
+  persistent one-time (`repeat: "once"`) obligations. SQLite triggers atomically
+  enforce `FUNISHMENTS_REWARD_DAILY_CAP` on `todayDate` and
+  `FUNISHMENTS_REWARD_TOMORROW_CAP` on `todayDate + 1` (refusing pre-banking two
+  or more days ahead with `REWARD_CAP_EXCEEDED`).
+- Optional Magic Markdown Play decks (`task_play_artifacts`) are authored and
+  updated over `/mcp` (`skill://play/SKILL.md`, `set_play_deck`) and rendered at
+  `/play/:alias`:
   - Question cards following a `reading` card expose the nearest preceding
     reading passage inside a collapsible `<details id="play-reference">` drawer.
   - Choice cards with two or more `[x]` choices and at least one `[ ]`
@@ -57,11 +107,12 @@ interactive Magic Markdown Play deck paired with per-member coaching in Chat.
     equivalences.
   - Active card views record `first_viewed_at` to report per-card
     `dwellSeconds`.
-  - Solving the final card atomically verifies today's occurrence; `"Play
-    again"` resets attempts for practice without clearing verification or
-    re-waking the agent; `reopen_play_card` unmarks today's completion and
-    reopens a single card with coaching feedback while keeping all other solved
-    cards intact.
+  - Solving the final card atomically transitions the Plurnk schedule to
+    `status: "done"` and records today's completion; `"Play again"` resets
+    attempts for practice without clearing verification or re-waking the agent;
+    `reopen_play_card` reverts today's completion (`status: "open"`) and reopens
+    a single card with coaching feedback while keeping all other solved cards
+    intact.
 
 ## Today, Play, and Chat Surfaces
 
@@ -84,41 +135,49 @@ Each row renders:
 [assignee avatar] emoji + title [streak / play / edit-or-note / assigner avatar]
 ```
 
-The coaching agent is woken in `/chat` only when an assignee submits an
-agent-assigned task or completes an agent-assigned Play deck for the first time
-that occurrence. Human-assigned tasks and human verifications stay on the board.
+Coaching session wakeups follow two non-overlapping paths:
 
-In `/chat`, `PlurnkChatGateway` multiplexes all roster members over one passive
-loopback Plurnk ACP v14 WebSocket:
+- Submitting a non-Play obligation owned by `session://<agent>` transitions
+  `workspace.schedule.status` to `"review"`, causing Plurnk's scheduler to wake
+  `session://<agent>` natively via a `schedule:///rules/<alias>#review` event
+  turn (with `submittedBy: acp://<subject>`, no synthetic user chat bubble, and
+  outbound `done({ text })` replies routed back to the causal actor's thread).
+- Completing a Play deck owned by `session://<agent>` for the first time on an
+  occurrence sends the structured per-card attempt and dwell-time transcript
+  through `PlurnkActorSession` so the coach can inspect open-ended answers and,
+  when warranted, call `reopen_play_card`.
+- Human-owned obligations and human verifications stay on the board without
+  waking the agent.
 
-- Initial attachment uses `ensureSession({ projection: "messages", replayFrom: null })`
-  for $O(1)$ startup without replaying historical turns.
-- Per-member transcripts hydrate and paginate backward on demand via Plurnk's
-  HTTP `GET /acp/<workspaceId>/<sessionId>/messages?projection=messages&actor=<actorId>`
-  endpoint (`history.older` cursor links), while live WebSocket updates stream
-  over SSE (`/chat/stream`) and wakes resume deltas via `_plurnk_cursor`.
-- Server-side Markdown rendering emits classless HTML: `<figure><table>`
-  responsive GFM tables, KaTeX MathML, classless inline Mermaid SVGs,
-  authenticated `/chat/media/:filename` images, and `realpath`-confined
-  `/skills/media/:skill/*` skill figures (`skill://<skill>/<subpath>`).
+In `/chat`, `PlurnkChatGateway` wraps `@plurnk/plurnk-acp/client`'s
+`PlurnkActorSession` (`createActorSession`):
+
+- Multiplexes all active roster actors over a single ACP connection with
+  on-demand per-actor `/messages` cursor pagination, live SSE delta streaming
+  (`/chat/stream`), and wake delta recovery.
+- Renders classless HTML: `<figure><table>` responsive GFM tables, KaTeX MathML,
+  classless inline Mermaid SVGs, native `ActorMessageAttachment` figures,
+  authenticated `/chat/media/:filename` files, `/skills/media/:skill/*` skill
+  assets (falling back to Plurnk `readEntry("skill://...")`), and authenticated
+  `/chat/entries?target=workspace:///...` workspace entry proxying.
 
 ## Identity and Authorization
 
 - Roblox OpenID Connect authenticates human members via Authorization Code with
   PKCE (`S256`), `state`, and `nonce` using minimal `openid profile` scopes.
-- The immutable numeric Roblox `sub` claim is the identity key; username,
-  display name, and avatar URL refresh on login. Only subjects listed in
-  `FUNISHMENTS_ROSTER_SUBJECTS` are admitted. OAuth tokens are discarded
-  immediately after local session creation.
-- The configured administrative agent (`FUNISHMENTS_AGENT_*`, subject
-  `agent:<username>`) is enrolled as a non-human assigner and excluded from the
-  assignable human roster. When `FUNISHMENTS_AGENT_EMOJI` is configured, `/agent.svg`
-  renders a scheme-tinted circular emoji badge without requiring custom static assets.
+- The immutable numeric Roblox `sub` claim is the durable actor ID (`acp://<sub>`);
+  `userName`, `displayName`, and primary `photos` refresh on login in
+  `workspace.actors`. Only subjects listed in `FUNISHMENTS_ROSTER_SUBJECTS` are
+  admitted. OAuth tokens are discarded immediately after local session creation.
+- When `FUNISHMENTS_AGENT_EMOJI` is configured, `/agent.svg` renders a
+  scheme-tinted circular emoji badge without requiring custom static assets.
 
 ## MCP Surface (`/mcp`) and SEP-2640 Skills
 
 Funishments mounts a Streamable HTTP MCP server (`@modelcontextprotocol/server`,
-protocol `2026-07-28` with stateless `2025` fallback) at `/mcp`:
+protocol `2026-07-28` with stateless `2025` fallback) at `/mcp` strictly for
+domain capabilities not native to Plurnk (`acp://*` and `plurnk.schedule` handle
+all roster inspection and general obligation CRUD/settlement directly):
 
 - Admits direct loopback requests (`127.0.0.1` without forwarding headers) or
   requests carrying `Authorization: Bearer <FUNISHMENTS_SESSION_SECRET>`;
@@ -126,10 +185,9 @@ protocol `2026-07-28` with stateless `2025` fallback) at `/mcp`:
 - Publishes SEP-2640 Agent Skills (`io.modelcontextprotocol/skills`), including
   the built-in `skill://play/SKILL.md` deck authoring specification and any
   additional skills mounted under `FUNISHMENTS_SKILLS_DIR`.
-- Exposes `list_members`, `list_tasks`, `get_task`, `get_reward_ledger`,
-  `issue_reward`, `create_task`, `update_task`, `complete_task`,
-  `reopen_play_card`, `uncomplete_task`, `delete_task`, `save_chat_media`, and
-  resource `mcp:///tasks`.
+- Exposes `set_play_deck`, `get_play_task`, `list_play_tasks`,
+  `reopen_play_card`, `get_reward_ledger`, `issue_reward`, `save_chat_media`,
+  and snapshot resource `mcp:///play-and-rewards`.
 
 ## Legal, PWA, and Architectural Stack
 
@@ -149,6 +207,6 @@ protocol `2026-07-28` with stateless `2025` fallback) at `/mcp`:
   `azure` and served at `/scheme.css`], `structure`, `style`, `state`) enforced
   by `stylelint` (`otm/layer-discipline`) and `otm-lint`.
 - **SQL-First Persistence**: `@possumtech/sqlrite` v7 over `node:sqlite` owns
-  all persistence (`STRICT` tables, schema-owned atomic mutation views/staging
-  triggers, `json_each()` roster sync, and WAL reader concurrency). SQL string
-  literals outside `.sql` files fail `npm run check:sql-boundary`.
+  all relational persistence (`STRICT` tables, trigger-enforced reward caps, and
+  WAL reader concurrency). SQL string literals outside `.sql` files fail
+  `npm run check:sql-boundary`.

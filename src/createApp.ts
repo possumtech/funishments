@@ -19,6 +19,7 @@ import type ChatGateway from "./chat/ChatGateway.ts";
 import type { ChatMessage } from "./chat/ChatGateway.ts";
 import { readChatMediaFile } from "./chat/chatMedia.ts";
 import LoopbackChatGateway from "./chat/LoopbackChatGateway.ts";
+import PlurnkChatGateway from "./chat/PlurnkChatGateway.ts";
 import { escapeHtml } from "./chat/renderChatMessage.ts";
 import { readSkillMediaFile } from "./chat/skillMedia.ts";
 import { AppError, AuthenticationError, NotFoundError } from "./errors.ts";
@@ -28,6 +29,7 @@ import { createFunishmentsMcpHandler } from "./mcp/FunishmentsMcp.ts";
 import type Planner from "./planner/Planner.ts";
 import type { Member, Task } from "./planner/Planner.ts";
 import { buildPlayPreview } from "./play/PlayArtifact.ts";
+import { SCHEDULE_ALIAS_PATTERN } from "./plurnk/PlurnkWorkspace.ts";
 import Recurrence from "./recurrence/Recurrence.ts";
 import type { Asset } from "./web/assets.ts";
 import renderPage from "./web/renderPage.ts";
@@ -99,10 +101,10 @@ function loadServiceWorkerSource(runtimeFingerprint: string): string {
   );
 }
 
-function routeId(value: string): number {
-  const id = Number(value);
-  if (!Number.isSafeInteger(id) || id < 1) throw new NotFoundError();
-  return id;
+function routeAlias(value: string): string {
+  const alias = value.trim();
+  if (!SCHEDULE_ALIAS_PATTERN.test(alias)) throw new NotFoundError();
+  return alias;
 }
 
 function member(response: Response): Member {
@@ -114,7 +116,7 @@ function member(response: Response): Member {
 function buildPlayCompletionMessage(task: Task): string {
   const play = task.play;
   const lines = [
-    `🕹️ **${task.assignee.displayName}** (@${task.assignee.username}) completed [${task.emoji} ${task.title}](/play/${task.id}) (task #${task.id})!`,
+    `🕹️ **${task.assignee.displayName}** (@${task.assignee.username}) completed [${task.emoji} ${task.title}](/play/${task.id}) (\`${task.id}\`)!`,
   ];
   if (play && play.gradableCards > 0) {
     lines.push(
@@ -150,19 +152,8 @@ function buildPlayCompletionMessage(task: Task): string {
   return lines.join("\n").slice(0, 2000);
 }
 
-function buildTaskSubmissionMessage(task: Task): string {
-  return `✋ **${task.assignee.displayName}** (@${task.assignee.username}) submitted **${task.emoji} ${task.title}** (task #${task.id}) for approval!`.slice(
-    0,
-    2000,
-  );
-}
-
-/**
- * Wake the coaching agent only when an assignee acts on a task assigned by
- * the agent. Human-assigned activity and human verification stay on the board.
- */
 function isAgentAssigned(task: Task, agentSubject: string): boolean {
-  return task.assigner.subject === agentSubject;
+  return task.assigner.subject === agentSubject || task.assigner.uri.startsWith("session://");
 }
 
 async function dispatchChatTurn(
@@ -387,13 +378,23 @@ export default function createApp({
   app.use(auth.router);
 
   app.use(async (request, response, next) => {
-    if (!request.session.memberId) return next();
+    if (!request.session.actorSubject) return next();
     try {
-      response.locals.member = await planner.member(request.session.memberId);
+      if (request.session.actorSubject === "agent:inspector") {
+        response.locals.member = {
+          subject: "agent:inspector",
+          uri: `session://${planner.agentSessionName}`,
+          username: "agent_inspector",
+          displayName: "Agent Inspector",
+          avatarUrl: "/agent.svg",
+        } satisfies Member;
+      } else {
+        response.locals.member = await planner.member(request.session.actorSubject);
+      }
       next();
     } catch (error) {
       if (!(error instanceof NotFoundError)) return next(error);
-      delete request.session.memberId;
+      delete request.session.actorSubject;
       next();
     }
   });
@@ -408,7 +409,7 @@ export default function createApp({
     request: Request,
     response: Response,
     page: "task" | "chat" | "play",
-    selectedPlayItemId: number | null = null,
+    selectedPlayAlias: string | null = null,
   ): Promise<void> {
     const current = response.locals.member as Member | undefined;
     if (!current) {
@@ -419,7 +420,7 @@ export default function createApp({
     const before = typeof request.query.before === "string" ? request.query.before : null;
     let chatUnavailable = false;
     const [items, chat] = await Promise.all([
-      planner.today(current.id),
+      planner.today(current.subject),
       isTaskRefresh
         ? Promise.resolve({ messages: [], nextCursor: null })
         : chatGateway.history(current, { before }).catch((error: unknown) => {
@@ -430,11 +431,11 @@ export default function createApp({
     ]);
     const playTasks = items.filter((item) => item.hasPlay && item.occursToday);
     let activePlayTask =
-      selectedPlayItemId !== null
-        ? (items.find((item) => item.id === selectedPlayItemId && item.hasPlay) ?? null)
+      selectedPlayAlias !== null
+        ? (items.find((item) => item.id === selectedPlayAlias && item.hasPlay) ?? null)
         : null;
-    if (selectedPlayItemId !== null && !activePlayTask) {
-      activePlayTask = await planner.getPlayTask(current.id, selectedPlayItemId);
+    if (selectedPlayAlias !== null && !activePlayTask) {
+      activePlayTask = await planner.getPlayTask(current.subject, selectedPlayAlias);
     }
     if (!activePlayTask) {
       activePlayTask =
@@ -450,7 +451,7 @@ export default function createApp({
         ? buildPlayPreview(activePlayTask.content, activePlayTask.play)
         : null;
     if (page === "play" && activePlayTask?.canPlay && activePlayTask.play?.activeCard) {
-      await planner.recordPlayCardView(current.id, activePlayTask.id);
+      await planner.recordPlayCardView(current.subject, activePlayTask.id);
     }
     renderPage(response, "today/today", {
       items,
@@ -464,23 +465,27 @@ export default function createApp({
   }
 
   app.get(["/", "/chat", "/play"], async (request, response) => {
-    const queryItemId =
+    const queryItemAlias =
       request.path === "/play" && typeof request.query.item === "string"
-        ? routeId(request.query.item)
+        ? routeAlias(request.query.item)
         : null;
-    await renderShell(request, response, shellPages[request.path] ?? "task", queryItemId);
+    await renderShell(request, response, shellPages[request.path] ?? "task", queryItemAlias);
   });
 
   app.get("/play/:itemId", async (request, response) => {
-    await renderShell(request, response, "play", routeId(request.params.itemId));
+    await renderShell(request, response, "play", routeAlias(request.params.itemId));
   });
 
   app.post("/play/:itemId/attempt", async (request, response) => {
     const current = member(response);
-    const itemId = routeId(request.params.itemId);
-    const beforeTask = await planner.getPlayTask(current.id, itemId);
+    const alias = routeAlias(request.params.itemId);
+    const beforeTask = await planner.getPlayTask(current.subject, alias);
     const wasVerified = beforeTask.verifiedToday;
-    const updated = await planner.submitPlayAttempt(current.id, itemId, request.body?.submission);
+    const updated = await planner.submitPlayAttempt(
+      current.subject,
+      alias,
+      request.body?.submission,
+    );
     if (
       isAgentAssigned(updated, config.agent.subject) &&
       !wasVerified &&
@@ -489,14 +494,14 @@ export default function createApp({
     ) {
       await dispatchChatTurn(chatGateway, current, buildPlayCompletionMessage(updated));
     }
-    response.redirect(303, `/play/${itemId}`);
+    response.redirect(303, `/play/${alias}`);
   });
 
   app.post("/play/:itemId/reset", async (request, response) => {
     const current = member(response);
-    const itemId = routeId(request.params.itemId);
-    await planner.resetPlay(current.id, itemId);
-    response.redirect(303, `/play/${itemId}`);
+    const alias = routeAlias(request.params.itemId);
+    await planner.resetPlay(current.subject, alias);
+    response.redirect(303, `/play/${alias}`);
   });
 
   app.get("/chat/messages", async (request, response) => {
@@ -519,20 +524,72 @@ export default function createApp({
     response.send(file.bytes);
   });
 
+  app.get("/chat/entries", async (request, response) => {
+    member(response);
+    const target = typeof request.query.target === "string" ? request.query.target.trim() : "";
+    if (!target || !(chatGateway instanceof PlurnkChatGateway)) {
+      throw new NotFoundError();
+    }
+    const entry = await chatGateway.readWorkspaceEntry(target);
+    if (!entry) {
+      throw new NotFoundError();
+    }
+    response.set({
+      "Cache-Control": "private, max-age=3600",
+      "Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'; sandbox",
+      "Content-Type": entry.contentType,
+      "X-Content-Type-Options": "nosniff",
+      ...(entry.etag ? { ETag: entry.etag } : {}),
+    });
+    response.send(entry.bytes);
+  });
+
   app.get("/skills/media/:skill/*mediaPath", async (request, response) => {
     member(response);
-    const file = await readSkillMediaFile(
-      request.params.skill,
-      request.params.mediaPath,
-      resolvedSkillsDir,
-    );
-    response.set({
-      "Cache-Control": "private, max-age=86400",
-      "Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'; sandbox",
-      "Content-Type": file.contentType,
-      "X-Content-Type-Options": "nosniff",
-    });
-    response.send(file.bytes);
+    try {
+      const file = await readSkillMediaFile(
+        request.params.skill,
+        request.params.mediaPath,
+        resolvedSkillsDir,
+      );
+      response.set({
+        "Cache-Control": "private, max-age=86400",
+        "Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'; sandbox",
+        "Content-Type": file.contentType,
+        "X-Content-Type-Options": "nosniff",
+      });
+      response.send(file.bytes);
+      return;
+    } catch (localError) {
+      if (chatGateway instanceof PlurnkChatGateway) {
+        const skillName =
+          typeof request.params.skill === "string" ? request.params.skill.trim() : "";
+        const rawMediaPath = request.params.mediaPath;
+        const subpath = (
+          Array.isArray(rawMediaPath)
+            ? rawMediaPath.join("/")
+            : typeof rawMediaPath === "string"
+              ? rawMediaPath
+              : ""
+        )
+          .trim()
+          .replace(/^\/+/u, "");
+        if (skillName && subpath && !subpath.includes("..")) {
+          const remote = await chatGateway.readWorkspaceEntry(`skill://${skillName}/${subpath}`);
+          if (remote) {
+            response.set({
+              "Cache-Control": "private, max-age=86400",
+              "Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'; sandbox",
+              "Content-Type": remote.contentType,
+              "X-Content-Type-Options": "nosniff",
+            });
+            response.send(remote.bytes);
+            return;
+          }
+        }
+      }
+      throw localError;
+    }
   });
 
   app.get("/chat/stream", async (request, response) => {
@@ -606,7 +663,7 @@ export default function createApp({
         emoji,
         title: "",
         note: null,
-        assigneeId: current.id,
+        assigneeSubject: current.subject,
         startsOn,
         rrule: null,
         sticky: false,
@@ -619,13 +676,13 @@ export default function createApp({
 
   app.post("/items", async (request, response) => {
     const current = member(response);
-    await planner.createItem(current.id, parseItemForm(request.body));
+    await planner.createItem(current.subject, parseItemForm(request.body));
     response.redirect(303, "/");
   });
 
   app.get("/items/:itemId/edit", async (request, response) => {
     const current = member(response);
-    const item = await planner.itemForAssigner(current.id, routeId(request.params.itemId));
+    const item = await planner.itemForAssigner(current.subject, routeAlias(request.params.itemId));
     const previewFrom =
       // biome-ignore lint/complexity/useMathMinMax: ISO calendar dates compare lexicographically as strings.
       item.startsOn > planner.todayDate ? item.startsOn : planner.todayDate;
@@ -647,7 +704,7 @@ export default function createApp({
 
   app.get("/items/:itemId", async (request, response) => {
     const current = member(response);
-    const item = await planner.getTaskForMember(current.id, routeId(request.params.itemId));
+    const item = await planner.getTaskForMember(current.subject, routeAlias(request.params.itemId));
     renderPage(response, "items/detail", {
       title: item.title,
       item,
@@ -657,8 +714,8 @@ export default function createApp({
   app.post("/items/:itemId", async (request, response) => {
     const current = member(response);
     await planner.updateItem(
-      current.id,
-      routeId(request.params.itemId),
+      current.subject,
+      routeAlias(request.params.itemId),
       parseItemForm(request.body),
     );
     response.redirect(303, "/");
@@ -666,42 +723,34 @@ export default function createApp({
 
   app.post("/items/:itemId/delete", async (request, response) => {
     const current = member(response);
-    await planner.deleteItem(current.id, routeId(request.params.itemId));
+    await planner.deleteItem(current.subject, routeAlias(request.params.itemId));
     response.redirect(303, "/");
   });
 
   app.post("/items/:itemId/submit", async (request, response) => {
     const current = member(response);
-    const itemId = routeId(request.params.itemId);
-    const beforeTask = await planner.getTaskForMember(current.id, itemId);
-    const updated = await planner.submitToday(current.id, itemId);
-    if (
-      isAgentAssigned(updated, config.agent.subject) &&
-      !beforeTask.submittedToday &&
-      updated.submittedToday
-    ) {
-      await dispatchChatTurn(chatGateway, current, buildTaskSubmissionMessage(updated));
-    }
+    const alias = routeAlias(request.params.itemId);
+    await planner.submitToday(current.subject, alias);
     response.redirect(303, "/");
   });
 
   app.post("/items/:itemId/unsubmit", async (request, response) => {
     const current = member(response);
-    const itemId = routeId(request.params.itemId);
-    await planner.unsubmitToday(current.id, itemId);
+    const alias = routeAlias(request.params.itemId);
+    await planner.unsubmitToday(current.subject, alias);
     response.redirect(303, "/");
   });
 
   app.post("/items/:itemId/complete", async (request, response) => {
     const current = member(response);
-    await planner.completeTask(routeId(request.params.itemId), { memberId: current.id });
+    await planner.completeToday(current.subject, routeAlias(request.params.itemId));
     response.redirect(303, "/");
   });
 
   app.post("/items/:itemId/uncomplete", async (request, response) => {
     const current = member(response);
-    const itemId = routeId(request.params.itemId);
-    await planner.uncompleteToday(current.id, itemId);
+    const alias = routeAlias(request.params.itemId);
+    await planner.uncompleteToday(current.subject, alias);
     response.redirect(303, "/");
   });
 

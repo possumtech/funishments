@@ -225,7 +225,7 @@
     <% if (!currentPlayTask.canPlay) { %>
     <div id="play-preview" data-play-preview>
       <p data-play-preview-notice role="note">
-        <% if (currentPlayTask.assignee.id !== member.id) { %>
+        <% if (currentPlayTask.assignee.subject !== member.subject) { %>
         Read-only preview — assigned to <strong><%= currentPlayTask.assignee.displayName %></strong>.<% if (!currentPlayTask.occursToday) { %> Scheduled for a future day.<% } %>
         <% } else { %>
         Read-only preview — scheduled for a future day.

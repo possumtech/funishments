@@ -9,16 +9,16 @@ import type { ChatMessage } from "./ChatGateway.ts";
 import LoopbackChatGateway from "./LoopbackChatGateway.ts";
 
 const ALICE: Member = {
-  id: 1,
   subject: "1001",
+  uri: "acp://1001",
   username: "alice",
   displayName: "Alice",
   avatarUrl: null,
 };
 
 const BOB: Member = {
-  id: 2,
   subject: "1002",
+  uri: "acp://1002",
   username: "bob",
   displayName: "Bob",
   avatarUrl: null,

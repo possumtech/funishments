@@ -69,16 +69,15 @@ export default class Auth {
       }
       this.#usedAgentCapabilities.set(capabilityId, expiresAt);
 
-      const member = await this.#planner.enrollMember(AGENT_ACCESS_PROFILE);
       await regenerateSession(request);
-      request.session.memberId = member.id;
+      request.session.actorSubject = AGENT_ACCESS_PROFILE.subject;
       await saveSession(request);
       response.set("Cache-Control", "no-store");
       response.redirect(303, "/");
     });
 
     this.router.get("/signin", (request, response) => {
-      if (request.session.memberId) return response.redirect(303, "/");
+      if (request.session.actorSubject) return response.redirect(303, "/");
       this.#renderPage(response, "auth/signin", { title: "Sign in" });
     });
 
@@ -104,7 +103,7 @@ export default class Auth {
 
       const member = await this.#planner.enrollMember(profile);
       await regenerateSession(request);
-      request.session.memberId = member.id;
+      request.session.actorSubject = member.subject;
       await saveSession(request);
       response.redirect(303, "/");
     });
@@ -131,7 +130,7 @@ export default class Auth {
           avatarUrl: null,
         });
         await regenerateSession(request);
-        request.session.memberId = member.id;
+        request.session.actorSubject = member.subject;
         await saveSession(request);
         response.redirect(303, "/");
       });

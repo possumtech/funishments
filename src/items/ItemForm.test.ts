@@ -4,12 +4,12 @@ import { InputError } from "../errors.ts";
 import { parseItemForm } from "./ItemForm.ts";
 
 describe("parseItemForm", () => {
-  test("parses the date-only weekly form contract", () => {
+  test("parses the date-only weekly form contract with durable actor subjects", () => {
     assert.deepEqual(
       parseItemForm({
         title: "  Practice piano  ",
         emoji: "🎹",
-        assignee_id: "42",
+        assignee_subject: "acp://1002",
         starts_on: "2026-08-24",
         repeat: "weekly",
         interval: "2",
@@ -20,7 +20,7 @@ describe("parseItemForm", () => {
         title: "  Practice piano  ",
         emoji: "🎹",
         note: null,
-        assigneeId: 42,
+        assigneeSubject: "1002",
         startsOn: "2026-08-24",
         recurrence: {
           repeat: "weekly",
@@ -45,7 +45,7 @@ describe("parseItemForm", () => {
     const withUntil = parseItemForm({
       title: "Mother's Day card",
       emoji: "💐",
-      assignee_id: "7",
+      assignee_subject: "1002",
       starts_on: "2026-01-01",
       repeat: "yearly",
       interval: "1",
@@ -66,7 +66,7 @@ describe("parseItemForm", () => {
     const withCount = parseItemForm({
       title: "Reading sprint",
       emoji: "📚",
-      assignee_id: "7",
+      assignee_subject: "1002",
       starts_on: "2026-11-25",
       repeat: "daily",
       interval: "1",
@@ -79,7 +79,7 @@ describe("parseItemForm", () => {
     const singleDay = parseItemForm({
       title: "Spirit Day jersey",
       emoji: "👕",
-      assignee_id: "7",
+      assignee_subject: "1002",
       starts_on: "2026-11-26",
       repeat: "single-day",
     });
@@ -91,7 +91,7 @@ describe("parseItemForm", () => {
       title: "Task",
       emoji: "",
       note: "Pages 42-45\r\nOdd problems only",
-      assignee_id: "1",
+      assignee_subject: "1001",
       starts_on: "2026-08-24",
       repeat: "weekly",
       interval: "1",
@@ -105,7 +105,7 @@ describe("parseItemForm", () => {
     assert.equal(
       parseItemForm({
         title: "Until done task",
-        assignee_id: "1",
+        assignee_subject: "1001",
         starts_on: "2026-08-24",
         repeat: "once",
       }).sticky,
@@ -114,7 +114,7 @@ describe("parseItemForm", () => {
     assert.equal(
       parseItemForm({
         title: "Single day task",
-        assignee_id: "1",
+        assignee_subject: "1001",
         starts_on: "2026-08-24",
         repeat: "single-day",
         sticky: "1",
@@ -130,7 +130,7 @@ describe("parseItemForm", () => {
         parseItemForm({
           title: "Task",
           note: ["a", "b"],
-          assignee_id: "1",
+          assignee_subject: "1001",
           starts_on: "2026-08-24",
           repeat: "once",
         }),
@@ -140,7 +140,7 @@ describe("parseItemForm", () => {
       () =>
         parseItemForm({
           title: "Task",
-          assignee_id: "not-an-id",
+          assignee_subject: "agent:inspector",
           starts_on: "2026-08-24",
           repeat: "once",
         }),
@@ -150,7 +150,7 @@ describe("parseItemForm", () => {
       () =>
         parseItemForm({
           title: "Task",
-          assignee_id: "1",
+          assignee_subject: "1001",
           starts_on: "2026-08-24",
           repeat: "hourly",
         }),
@@ -160,7 +160,7 @@ describe("parseItemForm", () => {
       () =>
         parseItemForm({
           title: "Task",
-          assignee_id: "1",
+          assignee_subject: "1001",
           starts_on: "2026-08-24",
           repeat: "daily",
           end_mode: "forever",

@@ -1,11 +1,20 @@
 ---
 name: play
-description: Author and review interactive Magic Markdown Play decks (`content` on `create_task` and `update_task`, card telemetry on `get_task`, and targeted coaching via `reopen_play_card`).
+description: Author, inspect, and coach interactive Magic Markdown Play decks (`set_play_deck`, `get_play_task`, `list_play_tasks`, `reopen_play_card`) paired with Plurnk native `acp://` actors and `plurnk.schedule` obligations.
 ---
 
 # Magic Markdown Play Decks
 
-Attach an interactive Play deck to any task by setting `content` on `create_task` or `update_task`. Cards render sequentially at `/play/<itemId>`; solving the final card automatically verifies today's task occurrence.
+Funishments splits coaching responsibilities cleanly with Plurnk:
+
+- **Roster & General Obligations (Plurnk Native)**: Read active family members via `acp://*` SCIM actors (`acp://<subject>`) and manage general chores, recurring obligations, and `#review` approvals (`status: "done"` or `"open"`) directly via `plurnk.schedule`.
+- **Interactive Play & Capped Rewards (Funishments `/mcp`)**: Attach or mint Magic Markdown Play decks with `funishments.set_play_deck`, inspect learner card telemetry with `funishments.get_play_task` / `funishments.list_play_tasks`, reopen individual cards with `funishments.reopen_play_card`, and issue SQLite-capped rewards via `funishments.get_reward_ledger` and `funishments.issue_reward`.
+
+Cards render sequentially at `/play/<alias>`; solving the final card automatically verifies today's occurrence (`status: "done"`).
+
+## Authoring (`set_play_deck`)
+
+Call `funishments.set_play_deck({ alias, content })` to attach or update a Play deck on an existing Plurnk schedule `alias` (or pass `content: null` to remove a deck), or pass `{ title, assignee: "acp://<subject>", content, ... }` to mint the Plurnk schedule and attach the Play deck in one call.
 
 ## Card Structure
 
@@ -16,7 +25,7 @@ Separate cards with a standalone horizontal rule (`---`). Each card declares at 
 Standard GitHub Flavored Markdown, KaTeX math (`$inline$`, `$$block$$`), Mermaid diagrams (` ```mermaid `), `/chat/media/<filename>` images, and `skill://<skill>/<subpath>` media assets.
 
 - Subsequent question cards automatically expose the nearest preceding `reading` card inside a collapsible `Reread Card N` reference drawer.
-- `get_task` and Play completion messages report `dwellSeconds` per viewed card.
+- `get_play_task` and Play completion messages report `dwellSeconds` per viewed card.
 
 ### 2. Choice Card (`choices`)
 
@@ -49,7 +58,7 @@ How many legs does an arachnid have?
 
 ### 4. Written Response Card (`open_input`)
 
-Include one `<textarea>` tag for an ungraded synthesis response delivered verbatim on completion and readable via `get_task`:
+Include one `<textarea>` tag for an ungraded synthesis response delivered verbatim on completion and readable via `get_play_task`:
 
 ```markdown
 ## Synthesis
@@ -61,4 +70,4 @@ Explain the difference between xylem and phloem in your own words.
 
 ## Targeted Coaching (`reopen_play_card`)
 
-When a learner skims a `reading` card (`dwellSeconds` near zero with repeated wrong guesses) or submits an incomplete `<textarea>` response, call `reopen_play_card({ itemId, cardNumber, feedback })`. That reopens only the specified card with `feedback` displayed at the top while keeping all other solved cards intact. Use `uncomplete_task` only when resetting the entire deck from Card 1.
+When a learner skims a `reading` card (`dwellSeconds` near zero with repeated wrong guesses) or submits an incomplete `<textarea>` response, call `funishments.reopen_play_card({ alias, cardNumber, feedback })`. That reopens only the specified card with `feedback` displayed at the top, reverts today's verification, and sets the Plurnk schedule back to `status: "open"` while keeping all other solved cards intact. To reset an entire Play task from Card 1, reopen the obligation via `plurnk.schedule({ alias, status: "open" })`.

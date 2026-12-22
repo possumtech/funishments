@@ -3,6 +3,7 @@ import { createHash } from "node:crypto";
 import { createServer, type IncomingMessage, type Server } from "node:http";
 import type { Duplex } from "node:stream";
 import { describe, test } from "node:test";
+import { Problems } from "@plurnk/plurnk-contracts";
 import { InputError } from "../errors.ts";
 import type { Member } from "../planner/Planner.ts";
 import PlurnkChatGateway, {
@@ -13,16 +14,16 @@ import PlurnkChatGateway, {
 } from "./PlurnkChatGateway.ts";
 
 const ALICE: Member = {
-  id: 1,
   subject: "1001",
+  uri: "acp://1001",
   username: "alice",
   displayName: "Alice",
   avatarUrl: null,
 };
 
 const BOB: Member = {
-  id: 2,
   subject: "1002",
+  uri: "acp://1002",
   username: "bob",
   displayName: "Bob",
   avatarUrl: null,
@@ -247,7 +248,10 @@ async function startMockPlurnkServer(
 
   const server: Server = createServer((req, res) => {
     const url = new URL(req.url ?? "/", `http://127.0.0.1:${boundPort}`);
-    if (req.method === "GET" && url.pathname === "/acp/2/9/messages") {
+    if (
+      req.method === "GET" &&
+      (url.pathname === "/acp/2/assistant/messages" || url.pathname === "/acp/2/9/messages")
+    ) {
       httpMessageQueries.push(url.search);
       const actor = url.searchParams.get("actor")?.trim() ?? null;
       const beforeLoopRaw = url.searchParams.get("before");
@@ -568,7 +572,12 @@ async function startMockPlurnkServer(
                     ...(actorProfile ? { actorProfile } : {}),
                     status: { openMessages: [] },
                     terminal: {
-                      problem: { detail: "429 RESOURCE_EXHAUSTED: spending cap reached" },
+                      problem: Problems.create(
+                        "provider",
+                        "rate-limit",
+                        429,
+                        "429 RESOURCE_EXHAUSTED: spending cap reached",
+                      ),
                     },
                   },
                 },
@@ -992,43 +1001,43 @@ describe("PlurnkChatGateway", () => {
     }
   });
 
-  test("preserves thread continuity across handle renames, coalesces legacy bare-handle history, and isolates colliding handles by durable id", async () => {
-    const legacyHistory: MockHistoryEntry[] = [
+  test("preserves thread continuity across handle renames and isolates colliding handles by durable id", async () => {
+    const seededHistory: MockHistoryEntry[] = [
       {
-        id: "legacy-user-1",
+        id: "prior-user-1",
         loopSeq: 1,
         sessionUpdate: "user_message_chunk",
-        text: "Legacy message before structured actors",
-        actor: "alice",
-        actorProfile: { id: "alice", handle: "alice" },
-        source: "acp://alice/sessions/assistant/messages/legacy-user-1",
+        text: "Earlier message under initial handle",
+        actor: "alice_old",
+        actorProfile: { id: "1001", handle: "alice_old" },
+        source: "acp://1001/sessions/assistant/messages/prior-user-1",
         op: "send",
       },
       {
         id: "1/1/2",
         loopSeq: 1,
         sessionUpdate: "agent_message_chunk",
-        text: "Legacy Assistant reply",
-        actor: "alice",
-        actorProfile: { id: "alice", handle: "alice" },
-        actorProfiles: [{ id: "alice", handle: "alice" }],
-        actors: ["alice"],
-        repliedToSources: ["acp://alice/sessions/assistant/messages/legacy-user-1"],
-        inReplyTo: "legacy-user-1",
-        repliedToMessageIds: ["legacy-user-1"],
+        text: "Earlier Assistant reply",
+        actor: "alice_old",
+        actorProfile: { id: "1001", handle: "alice_old" },
+        actorProfiles: [{ id: "1001", handle: "alice_old" }],
+        actors: ["alice_old"],
+        repliedToSources: ["acp://1001/sessions/assistant/messages/prior-user-1"],
+        inReplyTo: "prior-user-1",
+        repliedToMessageIds: ["prior-user-1"],
         op: "done",
         completion: 200,
       },
     ];
-    const mock = await startMockPlurnkServer(legacyHistory);
+    const mock = await startMockPlurnkServer(seededHistory);
     const gateway = new PlurnkChatGateway({ baseUrl: mock.baseUrl, turnTimeoutMs: 5_000 });
     try {
       const beforeNew = await gateway.history(ALICE);
       assert.deepEqual(
         beforeNew.messages.map((message) => [message.sender, message.text]),
         [
-          ["member", "Legacy message before structured actors"],
-          ["avatar", "Legacy Assistant reply"],
+          ["member", "Earlier message under initial handle"],
+          ["avatar", "Earlier Assistant reply"],
         ],
       );
 
@@ -1043,8 +1052,8 @@ describe("PlurnkChatGateway", () => {
       assert.deepEqual(
         merged.messages.map((message) => [message.sender, message.text]),
         [
-          ["member", "Legacy message before structured actors"],
-          ["avatar", "Legacy Assistant reply"],
+          ["member", "Earlier message under initial handle"],
+          ["avatar", "Earlier Assistant reply"],
           ["member", "Structured actor turn"],
           ["avatar", "Assistant heard (alice): Structured actor turn"],
         ],
@@ -1071,6 +1080,8 @@ describe("PlurnkChatGateway", () => {
         assert.deepEqual(
           afterRenameHistory.messages.map((message) => [message.sender, message.text]),
           [
+            ["member", "Earlier message under initial handle"],
+            ["avatar", "Earlier Assistant reply"],
             ["member", "Structured actor turn"],
             ["avatar", "Assistant heard (alice): Structured actor turn"],
             ["member", "After rename"],
@@ -1079,15 +1090,15 @@ describe("PlurnkChatGateway", () => {
         );
 
         const alexOne: Member = {
-          id: 3,
           subject: "2001",
+          uri: "acp://2001",
           username: "alex",
           displayName: "Alex One",
           avatarUrl: null,
         };
         const alexTwo: Member = {
-          id: 4,
           subject: "2002",
+          uri: "acp://2002",
           username: "alex",
           displayName: "Alex Two",
           avatarUrl: null,
@@ -1203,6 +1214,74 @@ describe("PlurnkChatGateway", () => {
       );
 
       unsub();
+    } finally {
+      gateway.close();
+      await mock.close();
+    }
+  });
+
+  test("renders native Plurnk skill:// and workspace:/// message attachments through authenticated same-origin routes", async () => {
+    const attachmentHistory: MockHistoryEntry[] = [
+      {
+        id: "att-1",
+        loopSeq: 1,
+        coordinate: "1/1/2",
+        sessionUpdate: "agent_message_chunk",
+        text: "Here are your diagrams:",
+        actor: "alice",
+        actorProfile: actorProfileForMember(ALICE),
+        actorProfiles: [actorProfileForMember(ALICE)],
+        op: "done",
+        completion: 200,
+      },
+    ];
+    const mock = await startMockPlurnkServer(attachmentHistory);
+    // Inject structured _meta.plurnk.attachments via custom fetch wrapper on /messages:
+    const withAttachmentsFetch: typeof globalThis.fetch = async (input, init) => {
+      const response = await globalThis.fetch(input, init);
+      const url = new URL(typeof input === "string" ? input : input.toString());
+      if (!url.pathname.endsWith("/messages")) return response;
+      const payload = (await response.json()) as {
+        session: string;
+        updates: Array<Record<string, unknown>>;
+        history: Record<string, string>;
+      };
+      for (const update of payload.updates) {
+        const meta = update._meta as { plurnk: Record<string, unknown> };
+        meta.plurnk.attachments = [
+          {
+            uri: "skill://scouts/rank/scout/square-knot.png",
+            url: "/acp/2/entries?target=skill%3A%2F%2Fscouts%2Frank%2Fscout%2Fsquare-knot.png",
+            name: "Square Knot",
+            mimeType: "image/png",
+          },
+          {
+            uri: "workspace:///charts/streak.svg",
+            url: "/acp/2/entries?target=workspace%3A%2F%2F%2Fcharts%2Fstreak.svg",
+            name: "Streak Chart",
+            mimeType: "image/svg+xml",
+          },
+        ];
+      }
+      return new Response(JSON.stringify(payload), {
+        status: 200,
+        headers: { "content-type": "application/json" },
+      });
+    };
+    const gateway = new PlurnkChatGateway({
+      baseUrl: mock.baseUrl,
+      fetch: withAttachmentsFetch,
+      turnTimeoutMs: 5_000,
+    });
+    try {
+      const page = await gateway.history(ALICE);
+      assert.equal(page.messages.length, 1);
+      const html = page.messages[0]?.html ?? "";
+      assert.match(html, /src="\/skills\/media\/scouts\/rank\/scout\/square-knot\.png"/u);
+      assert.match(
+        html,
+        /src="\/chat\/entries\?target=workspace%3A%2F%2F%2Fcharts%2Fstreak\.svg"/u,
+      );
     } finally {
       gateway.close();
       await mock.close();

@@ -7,18 +7,18 @@ WHERE sid = $sid
 -- PREP: setSession
 INSERT INTO sessions (
   sid,
-  member_id,
+  actor_subject,
   data,
   expires_at
 )
 VALUES (
   $sid,
-  $memberId,
+  $actorSubject,
   $data,
   $expiresAt
 )
 ON CONFLICT(sid) DO UPDATE SET
-  member_id = excluded.member_id,
+  actor_subject = excluded.actor_subject,
   data = excluded.data,
   expires_at = excluded.expires_at,
   last_seen = datetime('now');

@@ -70,9 +70,9 @@
 
       <label>
         <span>Assignee</span>
-        <select name="assignee_id" required>
+        <select name="assignee_subject" required>
         <% members.forEach((candidate) => { %>
-          <option value="<%= candidate.id %>" <%= candidate.id === item.assigneeId ? 'selected' : '' %>><%= candidate.displayName %> (@<%= candidate.username %>)</option>
+          <option value="<%= candidate.subject %>" <%= candidate.subject === item.assigneeSubject ? 'selected' : '' %>><%= candidate.displayName %> (@<%= candidate.username %>)</option>
         <% }); %>
         </select>
       </label>

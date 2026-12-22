@@ -46,6 +46,9 @@ export interface PlurnkConfiguration {
   readonly url: string;
   readonly cwd: string;
   readonly session: string;
+  readonly workspace: string | null;
+  readonly token: string | null;
+  readonly configured: boolean;
 }
 
 export interface MediaConfiguration {
@@ -261,7 +264,8 @@ export default class Config {
     }
 
     const agent = parseAgent(environment);
-    const plurnkUrl = optional(environment, "FUNISHMENTS_PLURNK_URL") ?? "http://127.0.0.1:1066";
+    const rawPlurnkUrl = optional(environment, "FUNISHMENTS_PLURNK_URL");
+    const plurnkUrl = rawPlurnkUrl ?? "http://127.0.0.1:1066";
     try {
       new URL(plurnkUrl);
     } catch (error) {
@@ -269,6 +273,8 @@ export default class Config {
     }
     const plurnkCwd = resolve(optional(environment, "FUNISHMENTS_PLURNK_CWD") ?? "agent");
     const plurnkSession = optional(environment, "FUNISHMENTS_PLURNK_SESSION") ?? agent.username;
+    const plurnkWorkspace = optional(environment, "FUNISHMENTS_PLURNK_WORKSPACE");
+    const plurnkToken = optional(environment, "FUNISHMENTS_PLURNK_TOKEN");
     const chatMediaDir = resolve(
       optional(environment, "FUNISHMENTS_CHAT_MEDIA_DIR") ?? resolve(plurnkCwd, "media"),
     );
@@ -314,6 +320,9 @@ export default class Config {
         url: plurnkUrl,
         cwd: plurnkCwd,
         session: plurnkSession,
+        workspace: plurnkWorkspace,
+        token: plurnkToken,
+        configured: rawPlurnkUrl !== null,
       }),
       media: Object.freeze({
         chatMediaDir,

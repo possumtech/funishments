@@ -1,3 +1,5 @@
+import type { ScimUser } from "@plurnk/plurnk-contracts";
+import { formatCalendarDate, type ParsedRule } from "@plurnk/plurnk-schedule/rules";
 import type SqlRite from "@possumtech/sqlrite";
 import type { RewardConfiguration } from "../Config.ts";
 import { AuthorizationError, InputError, NotFoundError } from "../errors.ts";
@@ -11,6 +13,12 @@ import {
   parsePlayDeck,
   validatePlayContent,
 } from "../play/PlayArtifact.ts";
+import {
+  InMemoryPlurnkWorkspace,
+  type PlurnkScheduleEntry,
+  type PlurnkWorkspace,
+  SCHEDULE_ALIAS_PATTERN,
+} from "../plurnk/PlurnkWorkspace.ts";
 import Recurrence, {
   DEFAULT_TIME_ZONE,
   type RecurrenceInput,
@@ -35,8 +43,8 @@ export const DEFAULT_AGENT_PROFILE: Readonly<IdentityProfile> = Object.freeze({
 });
 
 export interface Member {
-  id: number;
   subject: string;
+  uri: string;
   username: string;
   displayName: string;
   avatarUrl: string | null;
@@ -46,62 +54,78 @@ export interface ItemInput {
   title: string;
   emoji: string;
   note?: string | null;
-  assigneeId: number;
+  assigneeSubject: string;
   startsOn: string;
   recurrence: RecurrenceInput;
   sticky?: boolean;
   content?: string | null;
-  rewardRecipientId?: number | null;
+  rewardRecipientSubject?: string | null;
   rewardAmount?: number | null;
 }
 
 export interface TaskInput {
+  alias?: string;
   title: string;
-  assigneeId: number;
+  assigneeSubject: string;
   emoji?: string;
   note?: string | null;
   startsOn?: string;
   recurrence?: Partial<RecurrenceInput> & { repeat?: Repeat };
   sticky?: boolean;
   content?: string | null;
-  rewardRecipientId?: number | null;
+  rewardRecipientSubject?: string | null;
   rewardAmount?: number | null;
 }
 
 export interface TaskUpdateInput {
   title?: string;
-  assigneeId?: number;
+  assigneeSubject?: string;
   emoji?: string;
   note?: string | null;
   startsOn?: string;
   recurrence?: Partial<RecurrenceInput> & { repeat?: Repeat };
   sticky?: boolean;
   content?: string | null;
-  rewardRecipientId?: number | null;
+  rewardRecipientSubject?: string | null;
   rewardAmount?: number | null;
 }
 
-export interface TaskFilter {
-  memberId?: number;
-  assigneeId?: number;
-  assignerId?: number;
-  status?: ItemStatus;
-  occursToday?: boolean;
+export interface SetPlayDeckInput {
+  alias?: string;
+  content: string | null;
+  title?: string;
+  assigneeSubject?: string;
+  emoji?: string;
+  note?: string | null;
+  startsOn?: string;
+  recurrence?: Partial<RecurrenceInput> & { repeat?: Repeat };
+  sticky?: boolean;
+  resetProgress?: boolean;
 }
 
-export type TaskActor = { admin: true; assignerId?: number } | { admin?: false; memberId: number };
+export interface TaskFilter {
+  memberSubject?: string;
+  assigneeSubject?: string;
+  assignerSubject?: string;
+  status?: ItemStatus;
+  occursToday?: boolean;
+  hasPlay?: boolean;
+}
+
+export type TaskActor =
+  { admin: true; assignerSubject?: string } | { admin?: false; actorSubject: string };
 
 export interface Item {
-  id: number;
+  id: string;
   emoji: string;
   title: string;
   note: string | null;
-  assignerId: number;
-  assigneeId: number;
+  assignerSubject: string;
+  assigneeSubject: string;
   startsOn: string;
   rrule: string | null;
   sticky: boolean;
-  rewardRecipientId: number | null;
+  rewardRecipientSubject: string | null;
   rewardAmount: number | null;
 }
 
@@ -139,16 +163,16 @@ export interface VisibleItem extends Item {
 export type Task = VisibleItem;
 
 export interface RewardPayoutSummary {
-  itemId: number;
+  taskAlias: string;
   emoji: string;
   title: string;
   note: string | null;
   startsOn: string;
   amount: number;
-  recipientId: number;
+  recipientSubject: string;
   recipientUsername: string;
   recipientDisplayName: string;
-  payerId: number;
+  payerSubject: string;
   payerUsername: string;
   payerDisplayName: string;
   settled: boolean;
@@ -186,8 +210,8 @@ export interface RewardLedgerSnapshot {
 }
 
 export interface IssueRewardInput {
-  recipientId: number;
-  payerId: number;
+  recipientSubject: string;
+  payerSubject: string;
   amount: number;
   title?: string;
   note?: string | null;
@@ -201,8 +225,7 @@ export interface ReopenPlayCardInput {
   feedback: string;
 }
 
-interface MemberRow {
-  id: number;
+interface LegacyMemberRow {
   roblox_subject: string;
   username: string;
   display_name: string;
@@ -210,37 +233,26 @@ interface MemberRow {
   active: number;
 }
 
-interface ItemRow {
-  id: number;
+interface LegacyItemRow {
+  task_alias: string;
   emoji: string;
   title: string;
   note: string | null;
-  assigner_id: number;
-  assignee_id: number;
+  assigner_subject: string;
+  assignee_subject: string;
   starts_on: string;
   rrule: string | null;
   sticky: number;
-  reward_recipient_id: number | null;
+  reward_recipient_subject: string | null;
   reward_amount: number | null;
-}
-
-interface VisibleItemRow extends ItemRow {
-  play_content: string | null;
-  assignee_roblox_subject: string;
-  assignee_username: string;
-  assignee_display_name: string;
-  assignee_avatar_url: string | null;
-  assigner_roblox_subject: string;
-  assigner_username: string;
-  assigner_display_name: string;
-  assigner_avatar_url: string | null;
   latest_submission_on: string | null;
-  completion_item_id: number | null;
+  latest_completion_on: string | null;
+  created_at: string;
 }
 
 interface PlayAttemptRow {
   id: number;
-  item_id: number;
+  task_alias: string;
   occurs_on: string;
   card_index: number;
   submission: string;
@@ -249,7 +261,7 @@ interface PlayAttemptRow {
 }
 
 interface PlayCardStateRow {
-  item_id: number;
+  task_alias: string;
   occurs_on: string;
   card_index: number;
   first_viewed_at: string | null;
@@ -257,20 +269,40 @@ interface PlayCardStateRow {
 }
 
 interface RewardPayoutRow {
-  id: number;
+  task_alias: string;
   emoji: string;
   title: string;
   note: string | null;
   starts_on: string;
-  reward_recipient_id: number;
-  reward_amount: number;
-  recipient_username: string;
-  recipient_display_name: string;
-  payer_id: number;
-  payer_username: string;
-  payer_display_name: string;
+  payer_subject: string;
+  recipient_subject: string;
+  amount: number;
   last_completed_on: string | null;
 }
+
+interface HydratedScheduleCandidate {
+  alias: string;
+  emoji: string;
+  title: string;
+  note: string | null;
+  assigner: Member;
+  assignee: Member;
+  startsOn: string;
+  rrule: string | null;
+  sticky: boolean;
+  parsedRule: ParsedRule;
+  rewardRecipientSubject: string | null;
+  rewardAmount: number | null;
+  playContent: string | null;
+  plurnkStatus: string;
+  plurnkOccurrence: string | null;
+  createdAtOrder: string;
+}
+
+const VENDOR_EMOJI = "funishments:emoji";
+const VENDOR_REWARD_RECIPIENT = "funishments:rewardRecipient";
+const VENDOR_REWARD_AMOUNT = "funishments:rewardAmount";
+const VENDOR_CREATED_AT = "funishments:createdAt";
 
 const STATUS_ORDER: Record<ItemStatus, number> = {
   "assigned-incomplete": 0,
@@ -282,57 +314,68 @@ const STATUS_ORDER: Record<ItemStatus, number> = {
   "assigner-inactive": 6,
 };
 
-function compareTasks(left: Task, right: Task, perspectiveMemberId?: number): number {
+export function normalizePrincipalSubject(raw: string): string {
+  const trimmed = raw.trim();
+  if (trimmed.startsWith("acp://")) {
+    return trimmed.slice("acp://".length).trim();
+  }
+  return trimmed;
+}
+
+function actorForMemberSubject(subject: string): TaskActor {
+  const normalized = normalizePrincipalSubject(subject);
+  if (normalized.startsWith("agent:") || normalized.startsWith("session://")) {
+    return { admin: true };
+  }
+  return { actorSubject: normalized };
+}
+
+function sanitizeSessionName(raw: string): string {
+  const cleaned = raw
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9_-]+/gu, "-")
+    .replace(/^[-_]+|[-_]+$/gu, "");
+  return cleaned || "assistant";
+}
+
+function memberFromScimUser(user: ScimUser): Member {
+  const primaryPhoto =
+    user.photos?.find((photo) => photo.primary)?.value ?? user.photos?.[0]?.value ?? null;
+  return {
+    subject: user.id,
+    uri: `acp://${user.id}`,
+    username: user.userName ?? user.id,
+    displayName: user.displayName ?? user.userName ?? user.id,
+    avatarUrl: primaryPhoto,
+  };
+}
+
+function compareTasks(left: Task, right: Task, perspectiveSubject?: string): number {
   const byStatus = STATUS_ORDER[left.status] - STATUS_ORDER[right.status];
   if (byStatus !== 0) return byStatus;
 
-  if (perspectiveMemberId !== undefined) {
-    const leftSelf = left.assigneeId === perspectiveMemberId ? 0 : 1;
-    const rightSelf = right.assigneeId === perspectiveMemberId ? 0 : 1;
+  if (perspectiveSubject !== undefined) {
+    const leftSelf = left.assigneeSubject === perspectiveSubject ? 0 : 1;
+    const rightSelf = right.assigneeSubject === perspectiveSubject ? 0 : 1;
     if (leftSelf !== rightSelf) return leftSelf - rightSelf;
   }
 
-  if (left.assigneeId !== right.assigneeId) {
+  if (left.assigneeSubject !== right.assigneeSubject) {
     const byDisplayName = left.assignee.displayName.localeCompare(
       right.assignee.displayName,
       "en",
       { sensitivity: "base" },
     );
     if (byDisplayName !== 0) return byDisplayName;
-    return left.assigneeId - right.assigneeId;
+    return left.assigneeSubject.localeCompare(right.assigneeSubject);
   }
 
   return 0;
 }
 
-function memberFromRow(row: MemberRow): Member {
-  return {
-    id: row.id,
-    subject: row.roblox_subject,
-    username: row.username,
-    displayName: row.display_name,
-    avatarUrl: row.avatar_url,
-  };
-}
-
-function itemFromRow(row: ItemRow): Item {
-  return {
-    id: row.id,
-    emoji: row.emoji,
-    title: row.title,
-    note: row.note ?? null,
-    assignerId: row.assigner_id,
-    assigneeId: row.assignee_id,
-    startsOn: row.starts_on,
-    rrule: row.rrule,
-    sticky: row.rrule === null || row.sticky === 1,
-    rewardRecipientId: row.reward_recipient_id ?? null,
-    rewardAmount: row.reward_amount ?? null,
-  };
-}
-
 function validateProfile(profile: IdentityProfile): IdentityProfile {
-  const subject = profile.subject.trim();
+  const subject = normalizePrincipalSubject(profile.subject);
   const username = profile.username.trim();
   const displayName = profile.displayName.trim();
   if (!subject || !username || !displayName) {
@@ -431,23 +474,24 @@ function resolveSticky(
 }
 
 function itemStatus(
-  row: VisibleItemRow,
-  memberId: number,
+  assignerSubject: string,
+  assigneeSubject: string,
+  memberSubject: string,
   occursToday: boolean,
   verified: boolean,
   submitted: boolean,
 ): ItemStatus | null {
-  if (occursToday && row.assignee_id === memberId) {
+  if (occursToday && assigneeSubject === memberSubject) {
     if (verified) return "assigned-verified";
     if (submitted) return "assigned-submitted";
     return "assigned-incomplete";
   }
-  if (occursToday && row.assigner_id === memberId) {
+  if (occursToday && assignerSubject === memberSubject) {
     if (verified) return "assigner-verified";
     if (submitted) return "assigner-submitted";
     return "assigner-incomplete";
   }
-  return row.assigner_id === memberId ? "assigner-inactive" : null;
+  return assignerSubject === memberSubject ? "assigner-inactive" : null;
 }
 
 function playAttemptFromRow(row: PlayAttemptRow): PlayAttemptRecord {
@@ -465,35 +509,6 @@ function playCardStateFromRow(row: PlayCardStateRow): PlayCardStateRecord {
     cardIndex: row.card_index,
     firstViewedAt: row.first_viewed_at,
     coachFeedback: row.coach_feedback,
-  };
-}
-
-function shiftCalendarDate(dateString: string, deltaDays: number): string {
-  const [year = 1970, month = 1, day = 1] = dateString.split("-").map(Number);
-  const utc = new Date(Date.UTC(year, month - 1, day + deltaDays));
-  return utc.toISOString().slice(0, 10);
-}
-
-function previousCalendarDate(dateString: string): string {
-  return shiftCalendarDate(dateString, -1);
-}
-
-function rewardPayoutFromRow(row: RewardPayoutRow): RewardPayoutSummary {
-  return {
-    itemId: row.id,
-    emoji: row.emoji,
-    title: row.title,
-    note: row.note ?? null,
-    startsOn: row.starts_on,
-    amount: row.reward_amount,
-    recipientId: row.reward_recipient_id,
-    recipientUsername: row.recipient_username,
-    recipientDisplayName: row.recipient_display_name,
-    payerId: row.payer_id,
-    payerUsername: row.payer_username,
-    payerDisplayName: row.payer_display_name,
-    settled: row.last_completed_on !== null,
-    lastCompletedOn: row.last_completed_on,
   };
 }
 
@@ -551,17 +566,21 @@ function hasCompletionInWindow(
 }
 
 function calculateCurrentStreak(
-  row: { starts_on: string; rrule: string | null; sticky: number },
+  candidate: {
+    startsOn: string;
+    rrule: string | null;
+    sticky: boolean;
+    parsedRule: ParsedRule;
+  },
   occursOn: string,
   completedDates: ReadonlySet<string>,
 ): number {
-  if (completedDates.size === 0 || row.starts_on > occursOn) return 0;
-  if (row.rrule === null) {
-    return latestCompletionSinceStart(row.starts_on, completedDates) !== null ? 1 : 0;
+  if (completedDates.size === 0 || candidate.startsOn > occursOn) return 0;
+  if (candidate.rrule === null) {
+    return latestCompletionSinceStart(candidate.startsOn, completedDates) !== null ? 1 : 0;
   }
-  if (row.sticky === 1) {
-    const schedule = { startsOn: row.starts_on, rrule: row.rrule };
-    let cycleStart = Recurrence.latestOnOrBefore(schedule, occursOn);
+  if (candidate.sticky) {
+    let cycleStart = Recurrence.latestOnOrBefore(candidate.parsedRule, occursOn);
     let windowEnd: string | null = null;
     let streak = 0;
     for (let steps = 0; steps < 730 && cycleStart !== null; steps += 1) {
@@ -571,58 +590,64 @@ function calculateCurrentStreak(
         break;
       }
       windowEnd = cycleStart;
-      cycleStart = Recurrence.previousBefore(schedule, cycleStart);
+      cycleStart = Recurrence.previousBefore(candidate.parsedRule, cycleStart);
     }
     return streak;
   }
   let streak = 0;
   let cursor = occursOn;
-  for (let steps = 0; steps < 730 && cursor >= row.starts_on; steps += 1) {
-    if (Recurrence.occursOn({ startsOn: row.starts_on, rrule: row.rrule }, cursor)) {
+  for (let steps = 0; steps < 730 && cursor >= candidate.startsOn; steps += 1) {
+    if (Recurrence.occursOn(candidate.parsedRule, cursor)) {
       if (completedDates.has(cursor)) {
         streak += 1;
       } else if (cursor !== occursOn) {
         break;
       }
     }
-    cursor = previousCalendarDate(cursor);
+    cursor = Recurrence.addDays(cursor, -1);
   }
   return streak;
 }
 
-function visibleItemFromRow(
-  row: VisibleItemRow,
+function buildVisibleItem(
+  candidate: HydratedScheduleCandidate,
   occursOn: string,
-  perspective: { memberId?: number; admin?: boolean },
+  perspective: { memberSubject?: string; admin?: boolean },
   attemptRows: PlayAttemptRow[] = [],
   completedDates: ReadonlySet<string> = new Set(),
   cardStateRows: PlayCardStateRow[] = [],
 ): VisibleItem | null {
-  const lastCompletedOn = latestCompletionSinceStart(row.starts_on, completedDates);
-  const sticky = row.rrule === null || row.sticky === 1;
+  const lastCompletedOn = latestCompletionSinceStart(candidate.startsOn, completedDates);
+  const carryForward = candidate.rrule === null || candidate.sticky;
   const cycleStart =
-    row.rrule === null
-      ? row.starts_on <= occursOn
-        ? row.starts_on
+    candidate.rrule === null
+      ? candidate.startsOn <= occursOn
+        ? candidate.startsOn
         : null
-      : sticky
-        ? Recurrence.latestOnOrBefore({ startsOn: row.starts_on, rrule: row.rrule }, occursOn)
-        : Recurrence.occursOn({ startsOn: row.starts_on, rrule: row.rrule }, occursOn)
+      : carryForward
+        ? Recurrence.latestOnOrBefore(candidate.parsedRule, occursOn)
+        : Recurrence.occursOn(candidate.parsedRule, occursOn)
           ? occursOn
           : null;
   const occursToday =
     cycleStart !== null && !hasCompletionInWindow(completedDates, cycleStart, occursOn);
-  const verifiedToday = row.completion_item_id !== null;
+  const verifiedToday = completedDates.has(occursOn);
   const submittedToday =
     !verifiedToday &&
-    row.assignee_id !== row.assigner_id &&
-    cycleStart !== null &&
-    row.latest_submission_on !== null &&
-    row.latest_submission_on >= cycleStart;
-  const referenceMemberId = perspective.memberId ?? row.assignee_id;
+    occursToday &&
+    candidate.assignee.subject !== candidate.assigner.subject &&
+    candidate.plurnkStatus === "review";
+  const referenceSubject = perspective.memberSubject ?? candidate.assignee.subject;
   const status =
-    perspective.memberId !== undefined
-      ? itemStatus(row, perspective.memberId, occursToday, verifiedToday, submittedToday)
+    perspective.memberSubject !== undefined
+      ? itemStatus(
+          candidate.assigner.subject,
+          candidate.assignee.subject,
+          perspective.memberSubject,
+          occursToday,
+          verifiedToday,
+          submittedToday,
+        )
       : occursToday
         ? verifiedToday
           ? "assigned-verified"
@@ -631,9 +656,10 @@ function visibleItemFromRow(
             : "assigned-incomplete"
         : "assigner-inactive";
   if (!status) return null;
-  const isAuthorizedAssigner = Boolean(perspective.admin) || row.assigner_id === referenceMemberId;
-  const isAssigneeOnly = !isAuthorizedAssigner && row.assignee_id === referenceMemberId;
-  const content = row.play_content ?? null;
+  const isAuthorizedAssigner =
+    Boolean(perspective.admin) || candidate.assigner.subject === referenceSubject;
+  const isAssigneeOnly = !isAuthorizedAssigner && candidate.assignee.subject === referenceSubject;
+  const content = candidate.playContent;
   const attempts =
     cycleStart === null
       ? []
@@ -648,8 +674,8 @@ function visibleItemFromRow(
           .map(playCardStateFromRow);
   const play = content
     ? buildPlayState({
-        itemId: row.id,
-        title: row.title,
+        itemId: candidate.alias,
+        title: candidate.title,
         content,
         attempts,
         cardStates,
@@ -657,17 +683,37 @@ function visibleItemFromRow(
     : null;
   const hasPlay = play !== null;
   const isAssignee =
-    perspective.memberId !== undefined ? row.assignee_id === perspective.memberId : true;
+    perspective.memberSubject !== undefined
+      ? candidate.assignee.subject === perspective.memberSubject
+      : true;
   const canPlay = occursToday && hasPlay && isAssignee;
-  const currentStreak = calculateCurrentStreak(row, occursOn, completedDates);
+  const currentStreak = calculateCurrentStreak(candidate, occursOn, completedDates);
+
+  let recurrence: RecurrenceInput;
+  try {
+    recurrence = Recurrence.toInput({ startsOn: candidate.startsOn, rrule: candidate.rrule });
+  } catch {
+    recurrence = { repeat: "daily", interval: 1, weekdays: [] };
+  }
+
   return {
-    ...itemFromRow(row),
+    id: candidate.alias,
+    emoji: candidate.emoji,
+    title: candidate.title,
+    note: candidate.note,
+    assignerSubject: candidate.assigner.subject,
+    assigneeSubject: candidate.assignee.subject,
+    startsOn: candidate.startsOn,
+    rrule: candidate.rrule,
+    sticky: carryForward,
+    rewardRecipientSubject: candidate.rewardRecipientSubject,
+    rewardAmount: candidate.rewardAmount,
     content,
     hasPlay,
     canPlay,
-    playUrl: hasPlay ? `/play/${row.id}` : null,
+    playUrl: hasPlay ? `/play/${candidate.alias}` : null,
     play,
-    recurrence: Recurrence.toInput({ startsOn: row.starts_on, rrule: row.rrule }),
+    recurrence,
     occursToday,
     submittedToday,
     verifiedToday,
@@ -679,27 +725,17 @@ function visibleItemFromRow(
     canComplete: occursToday && !verifiedToday && isAuthorizedAssigner,
     canUncomplete: occursToday && verifiedToday && isAuthorizedAssigner,
     canEdit: isAuthorizedAssigner,
-    assignee: {
-      id: row.assignee_id,
-      subject: row.assignee_roblox_subject,
-      username: row.assignee_username,
-      displayName: row.assignee_display_name,
-      avatarUrl: row.assignee_avatar_url,
-    },
-    assigner: {
-      id: row.assigner_id,
-      subject: row.assigner_roblox_subject,
-      username: row.assigner_username,
-      displayName: row.assigner_display_name,
-      avatarUrl: row.assigner_avatar_url,
-    },
+    assignee: candidate.assignee,
+    assigner: candidate.assigner,
   };
 }
 
 export default class Planner {
   readonly #agentProfile: Readonly<IdentityProfile>;
+  readonly #agentSessionName: string;
   readonly #clock: () => Date;
   readonly #db: SqlRite;
+  readonly #plurnk: PlurnkWorkspace;
   readonly #randomEmoji: () => string;
   readonly #rewards: Readonly<RewardConfiguration>;
   readonly #timeZone: string;
@@ -707,7 +743,9 @@ export default class Planner {
 
   constructor({
     db,
+    plurnk,
     agentProfile = DEFAULT_AGENT_PROFILE,
+    agentSessionName,
     clock = () => new Date(),
     randomEmoji = chooseRandomEmoji,
     rewards = {
@@ -718,7 +756,9 @@ export default class Planner {
     timeZone = DEFAULT_TIME_ZONE,
   }: {
     db: SqlRite;
+    plurnk?: PlurnkWorkspace;
     agentProfile?: IdentityProfile;
+    agentSessionName?: string;
     clock?: () => Date;
     randomEmoji?: () => string;
     rewards?: RewardConfiguration;
@@ -726,14 +766,30 @@ export default class Planner {
   }) {
     this.#db = db;
     this.#agentProfile = Object.freeze({ ...agentProfile });
+    this.#agentSessionName = sanitizeSessionName(agentSessionName ?? agentProfile.username);
     this.#clock = clock;
     this.#randomEmoji = randomEmoji;
     this.#rewards = Object.freeze({ ...rewards });
     this.#timeZone = timeZone;
+    this.#plurnk =
+      plurnk ??
+      new InMemoryPlurnkWorkspace({
+        clock,
+        timeZone,
+        sessionNames: [this.#agentSessionName],
+      });
+  }
+
+  get plurnk(): PlurnkWorkspace {
+    return this.#plurnk;
   }
 
   get agentProfile(): Readonly<IdentityProfile> {
     return this.#agentProfile;
+  }
+
+  get agentSessionName(): string {
+    return this.#agentSessionName;
   }
 
   get rewardsConfig(): Readonly<RewardConfiguration> {
@@ -748,20 +804,33 @@ export default class Planner {
     return Recurrence.today(this.#clock(), this.#timeZone);
   }
 
-  async enrollMember(rawProfile: IdentityProfile): Promise<Member> {
-    const profile = validateProfile(rawProfile);
-    const row = await this.#db.upsertMember.get<MemberRow>({
-      robloxSubject: profile.subject,
-      username: profile.username,
-      displayName: profile.displayName,
-      avatarUrl: profile.avatarUrl,
-    });
-    if (!row) throw new Error("Member enrollment did not return a member.");
-    return memberFromRow(row);
+  agent(): Member {
+    return {
+      subject: this.#agentProfile.subject,
+      uri: `session://${this.#agentSessionName}`,
+      username: this.#agentProfile.username,
+      displayName: this.#agentProfile.displayName,
+      avatarUrl: this.#agentProfile.avatarUrl,
+    };
   }
 
-  async agent(): Promise<Member> {
-    return this.enrollMember(this.#agentProfile);
+  async enrollMember(rawProfile: IdentityProfile): Promise<Member> {
+    if (
+      rawProfile.subject === this.#agentProfile.subject ||
+      rawProfile.subject.startsWith("agent:") ||
+      rawProfile.subject.startsWith("session://")
+    ) {
+      return this.agent();
+    }
+    const profile = validateProfile(rawProfile);
+    const scimUser = await this.#plurnk.patchActor({
+      id: profile.subject,
+      userName: profile.username,
+      displayName: profile.displayName,
+      active: true,
+      photos: profile.avatarUrl ? [{ value: profile.avatarUrl, type: "photo", primary: true }] : [],
+    });
+    return memberFromScimUser(scimUser);
   }
 
   setRosterSubjects(subjects: ReadonlySet<string>): void {
@@ -771,60 +840,196 @@ export default class Planner {
   async synchronizeRoster(subjects: ReadonlySet<string>): Promise<void> {
     if (subjects.size === 0) throw new InputError("The member roster cannot be empty.");
     this.setRosterSubjects(subjects);
-    await this.#db.synchronizeMemberRoster.run({
-      roster: [...subjects, this.#agentProfile.subject],
-    });
+    await this.#plurnk.ensureReady();
+    await this.#migrateLegacyPlurnkData(subjects);
+
+    const existingActors = await this.#plurnk.listActors({ includeInactive: true });
+    for (const actor of existingActors) {
+      const shouldBeActive = subjects.has(actor.id);
+      const isCurrentlyActive = actor.active !== false;
+      if (shouldBeActive !== isCurrentlyActive) {
+        await this.#plurnk.patchActor({
+          id: actor.id,
+          active: shouldBeActive,
+        });
+      }
+    }
   }
 
-  async member(memberId: number): Promise<Member> {
-    const row = await this.#db.getMemberById.get<MemberRow>({ memberId });
-    if (!row) throw new NotFoundError("The member was not found.");
-    return memberFromRow(row);
+  async #migrateLegacyPlurnkData(rosterSubjects: ReadonlySet<string>): Promise<void> {
+    const legacyMembers = await this.#db.listLegacyPlurnkMembers.all<LegacyMemberRow>();
+    for (const row of legacyMembers) {
+      if (!row.roblox_subject.startsWith("agent:")) {
+        await this.#plurnk.patchActor({
+          id: row.roblox_subject,
+          userName: row.username,
+          displayName: row.display_name,
+          active: row.active === 1 && rosterSubjects.has(row.roblox_subject),
+          timezone: this.#timeZone,
+          ...(row.avatar_url
+            ? { photos: [{ value: row.avatar_url, type: "photo", primary: true }] }
+            : {}),
+        });
+      }
+      await this.#db.deleteLegacyPlurnkMember.run({ robloxSubject: row.roblox_subject });
+    }
+
+    const legacyItems = await this.#db.listLegacyPlurnkItems.all<LegacyItemRow>();
+    if (legacyItems.length === 0) return;
+
+    const existingSchedules = new Set(
+      (await this.#plurnk.listSchedules()).map((entry) => entry.alias),
+    );
+    const todayDate = this.todayDate;
+
+    for (const row of legacyItems) {
+      if (!existingSchedules.has(row.task_alias)) {
+        const sticky = row.rrule === null || row.sticky === 1;
+        const encoded = Recurrence.toPlurnkSchedule(
+          { startsOn: row.starts_on, rrule: row.rrule },
+          sticky,
+          this.#timeZone,
+        );
+        const ownerUri = row.assigner_subject.startsWith("agent:")
+          ? this.agent().uri
+          : `acp://${row.assigner_subject}`;
+        const definition: Record<string, unknown> = {
+          rule: encoded.rule,
+          sticky: encoded.sticky,
+          title: row.title,
+          ...(row.note ? { description: row.note } : {}),
+          owner: ownerUri,
+          assignee: `acp://${row.assignee_subject}`,
+          [VENDOR_EMOJI]: row.emoji,
+          [VENDOR_CREATED_AT]: row.created_at,
+          ...(row.reward_recipient_subject && row.reward_amount !== null
+            ? {
+                [VENDOR_REWARD_RECIPIENT]: `acp://${row.reward_recipient_subject}`,
+                [VENDOR_REWARD_AMOUNT]: row.reward_amount,
+              }
+            : {}),
+        };
+        await this.#plurnk.addSchedule(row.task_alias, definition);
+        if (
+          row.latest_completion_on !== null &&
+          (row.rrule === null || row.latest_completion_on === todayDate)
+        ) {
+          try {
+            await this.#plurnk.setScheduleStatus(row.task_alias, "done");
+          } catch {
+            // Schedule may start in the future or already have aged past a non-sticky window.
+          }
+        } else if (
+          row.latest_submission_on !== null &&
+          (sticky || row.latest_submission_on === todayDate)
+        ) {
+          try {
+            await this.#plurnk.setScheduleStatus(row.task_alias, "review");
+          } catch {
+            // Ignore inactive window on legacy submission backfill.
+          }
+        }
+      }
+      await this.#db.deleteLegacyPlurnkItem.run({ taskAlias: row.task_alias });
+    }
   }
 
-  async memberBySubject(subject: string): Promise<Member | null> {
-    const row = await this.#db.getMemberBySubject.get<MemberRow>({ robloxSubject: subject });
-    return row ? memberFromRow(row) : null;
+  async member(subjectOrUri: string): Promise<Member> {
+    const found = await this.memberBySubject(subjectOrUri);
+    if (!found) throw new NotFoundError("The member was not found.");
+    return found;
+  }
+
+  async memberBySubject(subjectOrUri: string): Promise<Member | null> {
+    const raw = subjectOrUri.trim();
+    if (!raw) return null;
+    if (
+      raw === this.#agentProfile.subject ||
+      raw.startsWith("agent:") ||
+      raw.startsWith("session://")
+    ) {
+      return this.agent();
+    }
+    const subject = normalizePrincipalSubject(raw);
+    const activeActors = await this.#plurnk.listActors();
+    const match = activeActors.find((actor) => actor.id === subject);
+    if (!match) return null;
+    if (this.#rosterSubjects && !this.#rosterSubjects.has(match.id)) {
+      return null;
+    }
+    return memberFromScimUser(match);
   }
 
   async members(): Promise<Member[]> {
-    const rows = await this.#db.listActiveMembers.all<MemberRow>();
-    return rows.map(memberFromRow).filter(({ subject }) => !subject.startsWith("agent:"));
+    const activeActors = await this.#plurnk.listActors();
+    return activeActors
+      .filter((actor) => !this.#rosterSubjects || this.#rosterSubjects.has(actor.id))
+      .map(memberFromScimUser);
   }
 
   async assignableMembers(): Promise<Member[]> {
-    const all = await this.members();
-    return all.filter(({ subject }) => this.#isAssignableSubject(subject));
+    return this.members();
   }
 
-  async getRewardLedger(recipientId?: number): Promise<RewardLedgerSnapshot> {
+  async getRewardLedger(recipientSubject?: string): Promise<RewardLedgerSnapshot> {
     const todayDate = this.todayDate;
-    const tomorrowDate = shiftCalendarDate(todayDate, 1);
-    const recentCutoff = shiftCalendarDate(todayDate, -14);
-    if (recipientId !== undefined) {
-      await this.#assertAssignableMember(recipientId);
+    const tomorrowDate = Recurrence.addDays(todayDate, 1);
+    const recentCutoff = Recurrence.addDays(todayDate, -14);
+
+    // Ensure Plurnk `done` transitions reconcile into `task_completions` before summarizing settlements.
+    await this.#reconcileScheduleCompletions(todayDate);
+
+    let normalizedRecipient: string | undefined;
+    if (recipientSubject !== undefined) {
+      const verified = await this.#assertAssignableMember(recipientSubject);
+      normalizedRecipient = verified.subject;
     }
-    const [members, rows] = await Promise.all([
-      recipientId !== undefined
-        ? this.member(recipientId).then((m) => [m])
+
+    const [allActors, assignable, rows] = await Promise.all([
+      this.#plurnk.listActors({ includeInactive: true }),
+      normalizedRecipient !== undefined
+        ? this.member(normalizedRecipient).then((m) => [m])
         : this.assignableMembers(),
-      this.#db.listRewardPayoutItems.all<RewardPayoutRow>({
-        recipientId: recipientId ?? null,
+      this.#db.listRewardPayouts.all<RewardPayoutRow>({
+        recipientSubject: normalizedRecipient ?? null,
         occursOn: todayDate,
       }),
     ]);
 
-    const payoutsByRecipient = new Map<number, RewardPayoutSummary[]>();
+    const actorMap = new Map<string, Member>();
+    for (const actor of allActors) {
+      actorMap.set(actor.id, memberFromScimUser(actor));
+    }
+
+    const payoutsByRecipient = new Map<string, RewardPayoutSummary[]>();
     for (const row of rows) {
-      const list = payoutsByRecipient.get(row.reward_recipient_id) ?? [];
-      list.push(rewardPayoutFromRow(row));
-      payoutsByRecipient.set(row.reward_recipient_id, list);
+      const recipientMember = actorMap.get(row.recipient_subject);
+      const payerMember = actorMap.get(row.payer_subject);
+      const summary: RewardPayoutSummary = {
+        taskAlias: row.task_alias,
+        emoji: row.emoji,
+        title: row.title,
+        note: row.note ?? null,
+        startsOn: row.starts_on,
+        amount: row.amount,
+        recipientSubject: row.recipient_subject,
+        recipientUsername: recipientMember?.username ?? row.recipient_subject,
+        recipientDisplayName: recipientMember?.displayName ?? row.recipient_subject,
+        payerSubject: row.payer_subject,
+        payerUsername: payerMember?.username ?? row.payer_subject,
+        payerDisplayName: payerMember?.displayName ?? row.payer_subject,
+        settled: row.last_completed_on !== null,
+        lastCompletedOn: row.last_completed_on,
+      };
+      const list = payoutsByRecipient.get(row.recipient_subject) ?? [];
+      list.push(summary);
+      payoutsByRecipient.set(row.recipient_subject, list);
     }
 
     const recipients: RecipientRewardLedger[] = [];
-    for (const candidate of members) {
-      const allPayouts = payoutsByRecipient.get(candidate.id) ?? [];
-      if (recipientId === undefined && allPayouts.length === 0) {
+    for (const candidate of assignable) {
+      const allPayouts = payoutsByRecipient.get(candidate.subject) ?? [];
+      if (normalizedRecipient === undefined && allPayouts.length === 0) {
         continue;
       }
       const todayPayouts = allPayouts.filter((payout) => payout.startsOn === todayDate);
@@ -879,8 +1084,8 @@ export default class Planner {
     prebanked: boolean;
     ledger: RecipientRewardLedger;
   }> {
-    const recipient = await this.#assertAssignableMember(input.recipientId);
-    const payer = await this.#assertAssignableMember(input.payerId);
+    const recipient = await this.#assertAssignableMember(input.recipientSubject);
+    const payer = await this.#assertAssignableMember(input.payerSubject);
     const { unit, dailyCap, tomorrowCap } = this.#rewards;
     if (
       !Number.isSafeInteger(input.amount) ||
@@ -891,7 +1096,7 @@ export default class Planner {
       throw new InputError(`amount must be an integer between 1 and ${Math.max(1, dailyCap)}.`);
     }
 
-    const snapshot = await this.getRewardLedger(recipient.id);
+    const snapshot = await this.getRewardLedger(recipient.subject);
     const current = snapshot.recipients[0];
     if (!current) {
       throw new NotFoundError("Reward ledger recipient was not found.");
@@ -920,21 +1125,23 @@ export default class Planner {
           ? rawReason
           : `${defaultPrefix} for ${rawReason}`;
 
+    const alias = await this.#allocateAlias("reward");
     const task = await this.createTask(
       {
+        alias,
         title: fullTitle.slice(0, 120),
-        assigneeId: payer.id,
+        assigneeSubject: payer.subject,
         emoji: input.emoji ?? "💰",
         note: input.note ?? null,
         startsOn: scheduledOn,
         recurrence: { repeat: "once" },
-        rewardRecipientId: recipient.id,
+        rewardRecipientSubject: recipient.subject,
         rewardAmount: input.amount,
       },
-      { admin: true, assignerId: payer.id },
+      { admin: true, assignerSubject: payer.subject },
     );
 
-    const updatedSnapshot = await this.getRewardLedger(recipient.id);
+    const updatedSnapshot = await this.getRewardLedger(recipient.subject);
     const updatedLedger = updatedSnapshot.recipients[0];
     if (!updatedLedger) {
       throw new Error("Updated reward ledger recipient was not found.");
@@ -949,159 +1156,237 @@ export default class Planner {
 
   async listTasks(
     filter: TaskFilter = {},
-    actor: { admin?: boolean; memberId?: number } = { admin: true },
+    actor: { admin?: boolean; actorSubject?: string } = { admin: true },
   ): Promise<Task[]> {
     const occursOn = this.todayDate;
-    const perspectiveMemberId = filter.memberId ?? actor.memberId;
-    if (perspectiveMemberId !== undefined) {
-      await this.member(perspectiveMemberId);
-    }
-    const rows =
-      perspectiveMemberId !== undefined && !actor.admin
-        ? await this.#db.listVisibleCandidates.all<VisibleItemRow>({
-            memberId: perspectiveMemberId,
-            occursOn,
-          })
-        : await this.#db.listAllActiveCandidates.all<VisibleItemRow>({ occursOn });
-    const [attemptRows, completionRows, cardStateRows] = await Promise.all([
-      this.#db.listPlayAttemptsForOccurrence.all<PlayAttemptRow>({ occursOn }),
-      this.#db.listCompletionDatesUpTo.all<{ item_id: number; occurs_on: string }>({ occursOn }),
-      this.#db.listPlayCardStatesForOccurrence.all<PlayCardStateRow>({ occursOn }),
-    ]);
-    const attemptsByItem = new Map<number, PlayAttemptRow[]>();
-    for (const attemptRow of attemptRows) {
-      const list = attemptsByItem.get(attemptRow.item_id) ?? [];
-      list.push(attemptRow);
-      attemptsByItem.set(attemptRow.item_id, list);
-    }
-    const completionsByItem = new Map<number, Set<string>>();
-    for (const completionRow of completionRows) {
-      const dates = completionsByItem.get(completionRow.item_id) ?? new Set<string>();
-      dates.add(completionRow.occurs_on);
-      completionsByItem.set(completionRow.item_id, dates);
-    }
-    const cardStatesByItem = new Map<number, PlayCardStateRow[]>();
-    for (const stateRow of cardStateRows) {
-      const list = cardStatesByItem.get(stateRow.item_id) ?? [];
-      list.push(stateRow);
-      cardStatesByItem.set(stateRow.item_id, list);
-    }
+    const rawPerspective = filter.memberSubject ?? actor.actorSubject;
+    const perspectiveSubject =
+      rawPerspective !== undefined ? (await this.member(rawPerspective)).subject : undefined;
+    const filterAssignee =
+      filter.assigneeSubject !== undefined
+        ? normalizePrincipalSubject(filter.assigneeSubject)
+        : undefined;
+    const filterAssigner =
+      filter.assignerSubject !== undefined
+        ? filter.assignerSubject.startsWith("session://") ||
+          filter.assignerSubject.startsWith("agent:")
+          ? this.#agentProfile.subject
+          : normalizePrincipalSubject(filter.assignerSubject)
+        : undefined;
+
+    const { candidates, completionsByAlias, attemptsByAlias, cardStatesByAlias } =
+      await this.#loadWorkspaceState(occursOn);
+
     const tasks: Task[] = [];
-    for (const row of rows) {
+    for (const candidate of candidates) {
       if (
-        perspectiveMemberId !== undefined &&
-        row.assignee_id !== perspectiveMemberId &&
-        row.assigner_id !== perspectiveMemberId
+        perspectiveSubject !== undefined &&
+        !actor.admin &&
+        candidate.assignee.subject !== perspectiveSubject &&
+        candidate.assigner.subject !== perspectiveSubject
       ) {
         continue;
       }
-      if (filter.assigneeId !== undefined && row.assignee_id !== filter.assigneeId) continue;
-      if (filter.assignerId !== undefined && row.assigner_id !== filter.assignerId) continue;
-      const task = visibleItemFromRow(
-        row,
+      if (
+        filter.memberSubject !== undefined &&
+        perspectiveSubject !== undefined &&
+        candidate.assignee.subject !== perspectiveSubject &&
+        candidate.assigner.subject !== perspectiveSubject
+      ) {
+        continue;
+      }
+      if (filterAssignee !== undefined && candidate.assignee.subject !== filterAssignee) {
+        continue;
+      }
+      if (filterAssigner !== undefined && candidate.assigner.subject !== filterAssigner) {
+        continue;
+      }
+
+      const completedDates = completionsByAlias.get(candidate.alias) ?? new Set<string>();
+      // Age off one-shot schedules completed on an earlier calendar day.
+      if (
+        candidate.rrule === null &&
+        candidate.startsOn < occursOn &&
+        hasCompletionInWindow(completedDates, candidate.startsOn, occursOn)
+      ) {
+        continue;
+      }
+
+      const task = buildVisibleItem(
+        candidate,
         occursOn,
         {
-          memberId: perspectiveMemberId,
+          memberSubject: perspectiveSubject,
           admin: actor.admin,
         },
-        attemptsByItem.get(row.id) ?? [],
-        completionsByItem.get(row.id) ?? new Set(),
-        cardStatesByItem.get(row.id) ?? [],
+        attemptsByAlias.get(candidate.alias) ?? [],
+        completedDates,
+        cardStatesByAlias.get(candidate.alias) ?? [],
       );
       if (!task) continue;
       if (
         !task.occursToday &&
         task.rrule !== null &&
-        !Recurrence.hasOnOrAfter({ startsOn: task.startsOn, rrule: task.rrule }, occursOn)
+        !Recurrence.hasOnOrAfter(candidate.parsedRule, occursOn)
       ) {
         continue;
       }
       if (filter.status !== undefined && task.status !== filter.status) continue;
       if (filter.occursToday !== undefined && task.occursToday !== filter.occursToday) continue;
+      if (filter.hasPlay !== undefined && task.hasPlay !== filter.hasPlay) continue;
       tasks.push(task);
     }
-    return tasks.sort((left, right) => compareTasks(left, right, perspectiveMemberId));
+
+    return tasks.sort((left, right) => compareTasks(left, right, perspectiveSubject));
   }
 
-  async today(memberId: number): Promise<VisibleItem[]> {
-    return this.listTasks({ memberId }, { memberId });
+  async today(memberSubject: string): Promise<VisibleItem[]> {
+    const normalized = normalizePrincipalSubject(memberSubject);
+    return this.listTasks({ memberSubject: normalized }, { actorSubject: normalized });
   }
 
-  async getTask(itemId: number, actor: TaskActor = { admin: true }): Promise<Task> {
+  async getTask(alias: string, actor: TaskActor = { admin: true }): Promise<Task> {
     const occursOn = this.todayDate;
-    const row = await this.#db.getVisibleCandidate.get<VisibleItemRow>({ itemId, occursOn });
-    if (!row) throw new NotFoundError("The task was not found.");
-    if (!actor.admin && row.assigner_id !== actor.memberId) {
+    const { candidates, completionsByAlias, attemptsByAlias, cardStatesByAlias } =
+      await this.#loadWorkspaceState(occursOn, alias);
+    const candidate = candidates.find((entry) => entry.alias === alias);
+    if (!candidate) throw new NotFoundError("The task was not found.");
+
+    const actorSubject = actor.admin ? undefined : normalizePrincipalSubject(actor.actorSubject);
+    if (!actor.admin && candidate.assigner.subject !== actorSubject) {
       throw new AuthorizationError();
     }
-    const [attemptRows, completionRows, cardStateRows] = await Promise.all([
-      this.#db.listItemPlayAttempts.all<PlayAttemptRow>({ itemId, occursOn }),
-      this.#db.listItemCompletionDates.all<{ occurs_on: string }>({ itemId, occursOn }),
-      this.#db.listItemPlayCardStates.all<PlayCardStateRow>({ itemId, occursOn }),
-    ]);
-    const task = visibleItemFromRow(
-      row,
+
+    const task = buildVisibleItem(
+      candidate,
       occursOn,
       {
-        memberId: actor.admin ? undefined : actor.memberId,
+        memberSubject: actorSubject,
         admin: Boolean(actor.admin),
       },
-      attemptRows,
-      new Set(completionRows.map((entry) => entry.occurs_on)),
-      cardStateRows,
+      attemptsByAlias.get(alias) ?? [],
+      completionsByAlias.get(alias) ?? new Set(),
+      cardStatesByAlias.get(alias) ?? [],
     );
     if (!task) throw new NotFoundError("The task was not found.");
     return task;
   }
 
-  async getTaskForMember(memberId: number, itemId: number): Promise<Task> {
-    await this.member(memberId);
+  async getTaskForMember(memberSubject: string, alias: string): Promise<Task> {
+    const member = await this.member(memberSubject);
     const occursOn = this.todayDate;
-    const row = await this.#db.getVisibleCandidate.get<VisibleItemRow>({ itemId, occursOn });
-    if (!row) throw new NotFoundError("The task was not found.");
-    if (row.assignee_id !== memberId && row.assigner_id !== memberId) {
+    const { candidates, completionsByAlias, attemptsByAlias, cardStatesByAlias } =
+      await this.#loadWorkspaceState(occursOn, alias);
+    const candidate = candidates.find((entry) => entry.alias === alias);
+    if (!candidate) throw new NotFoundError("The task was not found.");
+    if (
+      candidate.assignee.subject !== member.subject &&
+      candidate.assigner.subject !== member.subject
+    ) {
       throw new AuthorizationError();
     }
-    const [attemptRows, completionRows, cardStateRows] = await Promise.all([
-      this.#db.listItemPlayAttempts.all<PlayAttemptRow>({ itemId, occursOn }),
-      this.#db.listItemCompletionDates.all<{ occurs_on: string }>({ itemId, occursOn }),
-      this.#db.listItemPlayCardStates.all<PlayCardStateRow>({ itemId, occursOn }),
-    ]);
-    const task = visibleItemFromRow(
-      row,
+    const task = buildVisibleItem(
+      candidate,
       occursOn,
-      { memberId },
-      attemptRows,
-      new Set(completionRows.map((entry) => entry.occurs_on)),
-      cardStateRows,
+      { memberSubject: member.subject },
+      attemptsByAlias.get(alias) ?? [],
+      completionsByAlias.get(alias) ?? new Set(),
+      cardStatesByAlias.get(alias) ?? [],
     );
     if (!task) throw new NotFoundError("The task was not found.");
     return task;
   }
 
-  async getPlayTask(memberId: number, itemId: number): Promise<Task> {
-    const task = await this.getTaskForMember(memberId, itemId);
+  async getPlayTask(memberSubject: string, alias: string): Promise<Task> {
+    const task = await this.getTaskForMember(memberSubject, alias);
     if (!task.hasPlay) {
       throw new NotFoundError("This task does not have a Play activity.");
     }
     return task;
   }
 
-  async recordPlayCardView(memberId: number, itemId: number): Promise<void> {
-    const task = await this.getPlayTask(memberId, itemId);
+  async setPlayDeck(input: SetPlayDeckInput, actor: TaskActor = { admin: true }): Promise<Task> {
+    const validatedContent =
+      input.content === null ? null : (validatePlayContent(input.content) ?? null);
+    const requestedAlias = input.alias?.trim();
+
+    if (requestedAlias) {
+      if (!SCHEDULE_ALIAS_PATTERN.test(requestedAlias)) {
+        throw new InputError(
+          `Invalid schedule alias '${requestedAlias}'. Aliases must match /^[a-z][a-z0-9-]*$/.`,
+        );
+      }
+      const existingSchedules = await this.#plurnk.listSchedules();
+      const exists = existingSchedules.some((entry) => entry.alias === requestedAlias);
+      if (exists) {
+        const current = await this.getTask(requestedAlias, actor);
+        if (validatedContent === null) {
+          await this.#db.deleteTaskPlayArtifact.run({ taskAlias: requestedAlias });
+        } else {
+          await this.#db.upsertTaskPlayArtifact.run({
+            taskAlias: requestedAlias,
+            content: validatedContent,
+          });
+        }
+        if (input.resetProgress) {
+          await this.#db.resetPlayAtomic.run({
+            taskAlias: requestedAlias,
+            occursOn: this.todayDate,
+            carryForward: current.rrule === null || current.sticky ? 1 : 0,
+          });
+        }
+        return this.getTask(requestedAlias, actor);
+      }
+    }
+
+    if (validatedContent === null) {
+      throw new NotFoundError(
+        requestedAlias
+          ? `Schedule '${requestedAlias}' was not found.`
+          : "Provide an existing schedule alias when clearing a Play deck.",
+      );
+    }
+    if (!input.title || !input.assigneeSubject) {
+      throw new InputError(
+        "Creating a new Play task requires both 'title' and 'assignee' (or pass an existing Plurnk schedule 'alias').",
+      );
+    }
+    return this.createTask(
+      {
+        alias: requestedAlias,
+        title: input.title,
+        assigneeSubject: input.assigneeSubject,
+        emoji: input.emoji,
+        note: input.note,
+        startsOn: input.startsOn,
+        recurrence: input.recurrence,
+        sticky: input.sticky,
+        content: validatedContent,
+      },
+      actor,
+    );
+  }
+
+  async recordPlayCardView(memberSubject: string, alias: string): Promise<void> {
+    const task = await this.getPlayTask(memberSubject, alias);
     if (!task.canPlay || !task.play?.activeCard) return;
     const occursOn = this.todayDate;
     const stateOccursOn = task.rrule === null ? task.startsOn : occursOn;
-    await this.#db.recordItemPlayCardView.run({
-      itemId,
+    await this.#db.recordTaskPlayCardView.run({
+      taskAlias: alias,
       occursOn: stateOccursOn,
       cardIndex: task.play.activeCard.index,
     });
   }
 
-  async submitPlayAttempt(memberId: number, itemId: number, rawSubmission: unknown): Promise<Task> {
-    const task = await this.getPlayTask(memberId, itemId);
-    if (task.assigneeId !== memberId) {
+  async submitPlayAttempt(
+    memberSubject: string,
+    alias: string,
+    rawSubmission: unknown,
+  ): Promise<Task> {
+    const normalizedMember = normalizePrincipalSubject(memberSubject);
+    const task = await this.getPlayTask(normalizedMember, alias);
+    if (task.assigneeSubject !== normalizedMember) {
       throw new AuthorizationError("Only the assignee can play this activity.");
     }
     if (!task.occursToday) {
@@ -1127,25 +1412,29 @@ export default class Planner {
       !task.verifiedToday &&
       task.play.cards.every((entry) => entry.cardIndex === cardIndex || entry.solved);
 
+    if (autoComplete) {
+      await this.#plurnk.setScheduleStatus(alias, "done");
+    }
+
     await this.#db.recordPlayAttemptAtomic.run({
-      itemId,
+      taskAlias: alias,
       attemptOccursOn,
       completionOccursOn: occursOn,
       cardIndex,
       submission: evaluation.submission,
       correct: evaluation.correct ? 1 : 0,
-      sticky: task.sticky ? 1 : 0,
       autoComplete: autoComplete ? 1 : 0,
+      completedBySubject: task.assignerSubject,
     });
-    return this.getPlayTask(memberId, itemId);
+    return this.getPlayTask(normalizedMember, alias);
   }
 
   async reopenPlayCard(
-    itemId: number,
+    alias: string,
     input: ReopenPlayCardInput,
     actor: TaskActor = { admin: true },
   ): Promise<Task> {
-    const task = await this.getTask(itemId, actor);
+    const task = await this.getTask(alias, actor);
     if (!task.content || !task.play) {
       throw new InputError("This task does not have a Play activity.");
     }
@@ -1172,40 +1461,50 @@ export default class Planner {
     const occursOn = this.todayDate;
     const stateOccursOn = task.rrule === null ? task.startsOn : occursOn;
 
+    if (task.verifiedToday || task.submittedToday) {
+      await this.#plurnk.setScheduleStatus(
+        alias,
+        "open",
+        actor.admin ? undefined : normalizePrincipalSubject(actor.actorSubject),
+      );
+    }
+
     await this.#db.reopenPlayCardAtomic.run({
-      itemId,
+      taskAlias: alias,
       occursOn,
       stateOccursOn,
       cardIndex: resolvedIndex,
       coachFeedback: feedback,
-      sticky: task.sticky ? 1 : 0,
-      isAdmin: actor.admin ? 1 : 0,
-      actorMemberId: actor.admin ? null : actor.memberId,
+      carryForward: task.rrule === null || task.sticky ? 1 : 0,
     });
 
-    return this.getTask(itemId, actor);
+    return this.getTask(alias, actor);
   }
 
-  async resetPlay(memberId: number, itemId: number): Promise<Task> {
-    const task = await this.getPlayTask(memberId, itemId);
-    if (task.assigneeId !== memberId) {
+  async resetPlay(memberSubject: string, alias: string): Promise<Task> {
+    const normalizedMember = normalizePrincipalSubject(memberSubject);
+    const task = await this.getPlayTask(normalizedMember, alias);
+    if (task.assigneeSubject !== normalizedMember) {
       throw new AuthorizationError("Only the assignee can reset this activity.");
     }
     if (!task.occursToday) {
       throw new InputError("This item does not occur today.");
     }
     await this.#db.resetPlayAtomic.run({
-      itemId,
+      taskAlias: alias,
       occursOn: this.todayDate,
-      sticky: task.sticky ? 1 : 0,
+      carryForward: task.rrule === null || task.sticky ? 1 : 0,
     });
-    return this.getPlayTask(memberId, itemId);
+    return this.getPlayTask(normalizedMember, alias);
   }
 
   async createTask(input: TaskInput, actor: TaskActor = { admin: true }): Promise<Task> {
-    const assignerId = actor.admin ? (actor.assignerId ?? (await this.agent()).id) : actor.memberId;
-    await this.member(assignerId);
-    await this.#assertAssignableMember(input.assigneeId);
+    const assigner = actor.admin
+      ? actor.assignerSubject !== undefined
+        ? await this.member(actor.assignerSubject)
+        : this.agent()
+      : await this.member(actor.actorSubject);
+    const assignee = await this.#assertAssignableMember(input.assigneeSubject);
     const startsOn = Recurrence.assertDate(input.startsOn ?? this.todayDate);
     if (startsOn < this.todayDate) {
       throw new InputError("A new item cannot start before today.");
@@ -1213,58 +1512,110 @@ export default class Planner {
     const content = validatePlayContent(input.content);
     const recurrence = normalizeRecurrence(input.recurrence);
     const sticky = resolveSticky(recurrence, input.sticky, false);
-    const { rewardRecipientId, rewardAmount, rewardCap } = await this.#validateRewardFields({
-      rewardRecipientId: input.rewardRecipientId ?? null,
+    const rrule = Recurrence.build(recurrence, startsOn);
+    const emoji = validateEmoji(input.emoji || this.#randomEmoji());
+    const title = validateTitle(input.title);
+    const note = validateNote(input.note);
+
+    let alias: string;
+    if (input.alias !== undefined) {
+      const candidateAlias = input.alias.trim();
+      if (!SCHEDULE_ALIAS_PATTERN.test(candidateAlias)) {
+        throw new InputError(
+          `Invalid schedule alias '${candidateAlias}'. Aliases must match /^[a-z][a-z0-9-]*$/.`,
+        );
+      }
+      alias = candidateAlias;
+    } else {
+      alias = await this.#allocateAlias("task");
+    }
+
+    const { rewardRecipientSubject, rewardAmount, rewardCap } = await this.#validateRewardFields({
+      rewardRecipientSubject: input.rewardRecipientSubject ?? null,
       rewardAmount: input.rewardAmount ?? null,
       recurrence,
       startsOn,
-      excludingItemId: null,
+      excludingAlias: null,
     });
-    let created: { id: number } | undefined;
+
+    if (rewardRecipientSubject !== null && rewardAmount !== null) {
+      try {
+        await this.#db.upsertRewardPayoutAtomic.run({
+          taskAlias: alias,
+          emoji,
+          title,
+          note,
+          startsOn,
+          payerSubject: assignee.subject,
+          recipientSubject: rewardRecipientSubject,
+          amount: rewardAmount,
+          rewardCap,
+        });
+      } catch (error) {
+        if (error instanceof Error && error.message.includes("REWARD_CAP_EXCEEDED")) {
+          throw new InputError(
+            `Reward exceeds the configured ${this.#rewards.unit} cap for ${startsOn}.`,
+            { cause: error },
+          );
+        }
+        throw error;
+      }
+    }
+
+    const encoded = Recurrence.toPlurnkSchedule({ startsOn, rrule }, sticky, this.#timeZone);
+    const createdAtIso = this.#clock().toISOString();
+    const definition: Record<string, unknown> = {
+      rule: encoded.rule,
+      sticky: encoded.sticky,
+      title,
+      ...(note ? { description: note } : {}),
+      owner: assigner.uri,
+      assignee: assignee.uri,
+      [VENDOR_EMOJI]: emoji,
+      [VENDOR_CREATED_AT]: createdAtIso,
+      ...(rewardRecipientSubject !== null && rewardAmount !== null
+        ? {
+            [VENDOR_REWARD_RECIPIENT]: `acp://${rewardRecipientSubject}`,
+            [VENDOR_REWARD_AMOUNT]: rewardAmount,
+          }
+        : {}),
+    };
+
     try {
-      created = await this.#db.createItemAtomic.get<{ id: number }>({
-        emoji: validateEmoji(input.emoji || this.#randomEmoji()),
-        title: validateTitle(input.title),
-        note: validateNote(input.note),
-        assignerId,
-        assigneeId: input.assigneeId,
-        startsOn,
-        rrule: Recurrence.build(recurrence, startsOn),
-        sticky: sticky ? 1 : 0,
-        rewardRecipientId,
-        rewardAmount,
-        rewardCap,
-        playContent: content ?? null,
-      });
+      await this.#plurnk.addSchedule(alias, definition, actor.admin ? undefined : assigner.subject);
+      if (content) {
+        await this.#db.upsertTaskPlayArtifact.run({
+          taskAlias: alias,
+          content,
+        });
+      }
     } catch (error) {
-      if (error instanceof Error && error.message.includes("REWARD_CAP_EXCEEDED")) {
-        throw new InputError(
-          `Reward exceeds the configured ${this.#rewards.unit} cap for ${startsOn}.`,
-          { cause: error },
-        );
+      if (rewardRecipientSubject !== null) {
+        await this.#db.deleteRewardPayout.run({ taskAlias: alias });
       }
       throw error;
     }
-    if (!created?.id) throw new Error("Item creation did not return an item ID.");
-    return this.getTask(created.id, actor);
+
+    return this.getTask(alias, actor);
   }
 
-  async createItem(assignerId: number, input: ItemInput): Promise<Task> {
-    return this.createTask(input, { memberId: assignerId });
+  async createItem(assignerSubject: string, input: ItemInput): Promise<Task> {
+    return this.createTask(input, actorForMemberSubject(assignerSubject));
   }
 
-  async itemForAssigner(assignerId: number, itemId: number): Promise<Task> {
-    return this.getTask(itemId, { memberId: assignerId });
+  async itemForAssigner(assignerSubject: string, alias: string): Promise<Task> {
+    return this.getTask(alias, actorForMemberSubject(assignerSubject));
   }
 
   async updateTask(
-    itemId: number,
+    alias: string,
     patch: TaskUpdateInput,
     actor: TaskActor = { admin: true },
   ): Promise<Task> {
-    const existing = await this.getTask(itemId, actor);
-    const assigneeId = patch.assigneeId ?? existing.assigneeId;
-    await this.#assertAssignableMember(assigneeId);
+    const existing = await this.getTask(alias, actor);
+    const assignee = await this.#assertAssignableMember(
+      patch.assigneeSubject ?? existing.assigneeSubject,
+    );
     const startsOn = Recurrence.assertDate(patch.startsOn ?? existing.startsOn);
     if (startsOn < this.todayDate && startsOn !== existing.startsOn) {
       throw new InputError("An item cannot be moved to a past date.");
@@ -1281,83 +1632,141 @@ export default class Planner {
       patch.sticky,
       existing.rrule === null ? false : existing.sticky,
     );
-    const nextRewardRecipientId =
-      patch.rewardRecipientId !== undefined ? patch.rewardRecipientId : existing.rewardRecipientId;
+
+    const nextRewardRecipient =
+      patch.rewardRecipientSubject !== undefined
+        ? patch.rewardRecipientSubject
+        : existing.rewardRecipientSubject;
     const nextRewardAmount =
       patch.rewardAmount !== undefined ? patch.rewardAmount : existing.rewardAmount;
     const skipCapCheck =
-      nextRewardRecipientId === existing.rewardRecipientId &&
+      (nextRewardRecipient ? normalizePrincipalSubject(nextRewardRecipient) : null) ===
+        existing.rewardRecipientSubject &&
       nextRewardAmount === existing.rewardAmount &&
       startsOn === existing.startsOn;
-    const { rewardRecipientId, rewardAmount, rewardCap } = await this.#validateRewardFields({
-      rewardRecipientId: nextRewardRecipientId ?? null,
+
+    const { rewardRecipientSubject, rewardAmount, rewardCap } = await this.#validateRewardFields({
+      rewardRecipientSubject: nextRewardRecipient ?? null,
       rewardAmount: nextRewardAmount ?? null,
       recurrence,
       startsOn,
-      excludingItemId: itemId,
+      excludingAlias: alias,
       skipCapCheck,
     });
-    const clearScheduleHistory =
-      assigneeId !== existing.assigneeId ||
-      (rrule === null) !== (existing.rrule === null) ||
-      sticky !== existing.sticky;
-    const updatePlayContent = patch.content !== undefined;
-    const playContent = updatePlayContent ? (validatePlayContent(patch.content) ?? null) : null;
 
-    try {
-      await this.#db.updateItemAtomic.run({
-        itemId,
-        assignerId: actor.admin ? null : actor.memberId,
-        isAdmin: actor.admin ? 1 : 0,
-        emoji,
-        title,
-        note,
-        assigneeId,
-        startsOn,
-        rrule,
-        sticky: sticky ? 1 : 0,
-        rewardRecipientId,
-        rewardAmount,
-        rewardCap,
-        updatePlayContent: updatePlayContent ? 1 : 0,
-        playContent,
-        clearScheduleHistory: clearScheduleHistory ? 1 : 0,
-      });
-    } catch (error) {
-      if (error instanceof Error && error.message.includes("ITEM_NOT_MUTABLE")) {
-        throw new AuthorizationError();
+    if (rewardRecipientSubject !== null && rewardAmount !== null) {
+      try {
+        await this.#db.upsertRewardPayoutAtomic.run({
+          taskAlias: alias,
+          emoji,
+          title,
+          note,
+          startsOn,
+          payerSubject: assignee.subject,
+          recipientSubject: rewardRecipientSubject,
+          amount: rewardAmount,
+          rewardCap,
+        });
+      } catch (error) {
+        if (error instanceof Error && error.message.includes("REWARD_CAP_EXCEEDED")) {
+          throw new InputError(
+            `Reward exceeds the configured ${this.#rewards.unit} cap for ${startsOn}.`,
+            { cause: error },
+          );
+        }
+        throw error;
       }
-      if (error instanceof Error && error.message.includes("REWARD_CAP_EXCEEDED")) {
-        throw new InputError(
-          `Reward exceeds the configured ${this.#rewards.unit} cap for ${startsOn}.`,
-          { cause: error },
-        );
-      }
-      throw error;
+    } else if (existing.rewardRecipientSubject !== null) {
+      await this.#db.deleteRewardPayout.run({ taskAlias: alias });
     }
 
-    return this.getTask(itemId, actor);
+    const encoded = Recurrence.toPlurnkSchedule({ startsOn, rrule }, sticky, this.#timeZone);
+    const currentSchedules = await this.#plurnk.listSchedules();
+    const rawCurrent = currentSchedules.find((entry) => entry.alias === alias);
+    const preservedCreatedAt =
+      typeof rawCurrent?.definition[VENDOR_CREATED_AT] === "string"
+        ? rawCurrent.definition[VENDOR_CREATED_AT]
+        : this.#clock().toISOString();
+
+    const definition: Record<string, unknown> = {
+      rule: encoded.rule,
+      sticky: encoded.sticky,
+      title,
+      ...(note ? { description: note } : {}),
+      owner: existing.assigner.uri,
+      assignee: assignee.uri,
+      [VENDOR_EMOJI]: emoji,
+      [VENDOR_CREATED_AT]: preservedCreatedAt,
+      ...(rewardRecipientSubject !== null && rewardAmount !== null
+        ? {
+            [VENDOR_REWARD_RECIPIENT]: `acp://${rewardRecipientSubject}`,
+            [VENDOR_REWARD_AMOUNT]: rewardAmount,
+          }
+        : {}),
+    };
+
+    const delegatedActor = actor.admin ? undefined : normalizePrincipalSubject(actor.actorSubject);
+    await this.#plurnk.replaceSchedule(alias, definition, delegatedActor);
+
+    const clearScheduleHistory =
+      assignee.subject !== existing.assigneeSubject ||
+      (rrule === null) !== (existing.rrule === null) ||
+      (rrule === null || sticky) !== existing.sticky;
+
+    if (clearScheduleHistory) {
+      await this.#db.resetPlayAtomic.run({
+        taskAlias: alias,
+        occursOn: this.todayDate,
+        carryForward: 1,
+      });
+      if (assignee.subject !== existing.assigneeSubject && existing.submittedToday) {
+        try {
+          await this.#plurnk.setScheduleStatus(alias, "open", delegatedActor);
+        } catch {
+          // Ignore if schedule continuity already reset status to open.
+        }
+      }
+    }
+
+    if (patch.content !== undefined) {
+      const playContent = validatePlayContent(patch.content) ?? null;
+      if (playContent === null) {
+        await this.#db.deleteTaskPlayArtifact.run({ taskAlias: alias });
+      } else {
+        await this.#db.upsertTaskPlayArtifact.run({
+          taskAlias: alias,
+          content: playContent,
+        });
+      }
+    }
+
+    return this.getTask(alias, actor);
   }
 
-  async updateItem(assignerId: number, itemId: number, input: ItemInput): Promise<Task> {
-    return this.updateTask(itemId, input, { memberId: assignerId });
+  async updateItem(assignerSubject: string, alias: string, input: ItemInput): Promise<Task> {
+    return this.updateTask(alias, input, actorForMemberSubject(assignerSubject));
   }
 
-  async deleteTask(itemId: number, actor: TaskActor = { admin: true }): Promise<void> {
-    await this.getTask(itemId, actor);
-    const result = actor.admin
-      ? await this.#db.deleteItemAdmin.run({ itemId })
-      : await this.#db.deleteItem.run({ itemId, assignerId: actor.memberId });
-    if (result.changes !== 1) throw new AuthorizationError();
+  async deleteTask(alias: string, actor: TaskActor = { admin: true }): Promise<void> {
+    await this.getTask(alias, actor);
+    await this.#plurnk.removeSchedule(
+      alias,
+      actor.admin ? undefined : normalizePrincipalSubject(actor.actorSubject),
+    );
+    await this.#db.deleteTaskAppState.run({ taskAlias: alias });
   }
 
-  async deleteItem(assignerId: number, itemId: number): Promise<void> {
-    await this.deleteTask(itemId, { memberId: assignerId });
+  async deleteItem(assignerSubject: string, alias: string): Promise<void> {
+    await this.deleteTask(alias, actorForMemberSubject(assignerSubject));
   }
 
-  async submitToday(assigneeId: number, itemId: number): Promise<Task> {
-    const task = await this.getTaskForMember(assigneeId, itemId);
-    if (task.assigneeId !== assigneeId || task.assignerId === assigneeId) {
+  async submitToday(assigneeSubject: string, alias: string): Promise<Task> {
+    const normalizedAssignee = normalizePrincipalSubject(assigneeSubject);
+    const task = await this.getTaskForMember(normalizedAssignee, alias);
+    if (
+      task.assigneeSubject !== normalizedAssignee ||
+      task.assignerSubject === normalizedAssignee
+    ) {
       throw new AuthorizationError();
     }
     if (!task.occursToday) {
@@ -1366,117 +1775,353 @@ export default class Planner {
     if (task.hasPlay) {
       throw new InputError("Complete the Play activity to submit this item.");
     }
-    const occursOn = task.rrule === null ? task.startsOn : this.todayDate;
-    if (!task.verifiedToday) {
-      await this.#db.submitItemOccurrence.get({
-        itemId,
-        occursOn,
-        submittedBy: assigneeId,
-      });
+    if (!task.verifiedToday && !task.submittedToday) {
+      await this.#plurnk.setScheduleStatus(alias, "review", normalizedAssignee);
     }
-    return this.getTaskForMember(assigneeId, itemId);
+    return this.getTaskForMember(normalizedAssignee, alias);
   }
 
-  async unsubmitToday(assigneeId: number, itemId: number): Promise<Task> {
-    const task = await this.getTaskForMember(assigneeId, itemId);
-    if (task.assigneeId !== assigneeId || task.assignerId === assigneeId || task.verifiedToday) {
+  async unsubmitToday(assigneeSubject: string, alias: string): Promise<Task> {
+    const normalizedAssignee = normalizePrincipalSubject(assigneeSubject);
+    const task = await this.getTaskForMember(normalizedAssignee, alias);
+    if (
+      task.assigneeSubject !== normalizedAssignee ||
+      task.assignerSubject === normalizedAssignee ||
+      task.verifiedToday
+    ) {
       throw new AuthorizationError();
     }
     if (!task.occursToday) {
       throw new InputError("This item does not occur today.");
     }
-    if (task.sticky) {
-      await this.#db.unsubmitItemForAssignee.run({
-        itemId,
-        submittedBy: assigneeId,
-      });
-    } else {
-      await this.#db.unsubmitItemOccurrence.run({
-        itemId,
-        occursOn: this.todayDate,
-        submittedBy: assigneeId,
-      });
+    if (task.submittedToday) {
+      await this.#plurnk.setScheduleStatus(alias, "open", normalizedAssignee);
     }
-    return this.getTaskForMember(assigneeId, itemId);
+    return this.getTaskForMember(normalizedAssignee, alias);
   }
 
-  async unsubmitTask(itemId: number, actor: TaskActor = { admin: true }): Promise<Task> {
-    const task = await this.getTask(itemId, actor);
+  async unsubmitTask(alias: string, actor: TaskActor = { admin: true }): Promise<Task> {
+    const task = await this.getTask(alias, actor);
     if (!task.occursToday) {
       throw new InputError("This item does not occur today.");
     }
-    if (task.sticky) {
-      await this.#db.clearItemSubmissionsForItem.run({ itemId });
-    } else {
-      await this.#db.clearItemSubmission.run({ itemId, occursOn: this.todayDate });
+    if (task.submittedToday) {
+      await this.#plurnk.setScheduleStatus(
+        alias,
+        "open",
+        actor.admin ? undefined : normalizePrincipalSubject(actor.actorSubject),
+      );
     }
-    return this.getTask(itemId, actor);
+    return this.getTask(alias, actor);
   }
 
-  async completeTask(itemId: number, actor: TaskActor = { admin: true }): Promise<Task> {
-    const task = await this.getTask(itemId, actor);
+  async completeTask(alias: string, actor: TaskActor = { admin: true }): Promise<Task> {
+    const task = await this.getTask(alias, actor);
     if (!task.occursToday) {
       throw new InputError("This item does not occur today.");
     }
-    await this.#db.completeItemAtomic.run({
-      itemId,
+    await this.#plurnk.setScheduleStatus(
+      alias,
+      "done",
+      actor.admin ? undefined : normalizePrincipalSubject(actor.actorSubject),
+    );
+    await this.#db.recordTaskCompletion.run({
+      taskAlias: alias,
       occursOn: this.todayDate,
-      sticky: task.sticky ? 1 : 0,
-      isAdmin: actor.admin ? 1 : 0,
-      actorMemberId: actor.admin ? null : actor.memberId,
+      completedBySubject: task.assignerSubject,
     });
-    return this.getTask(itemId, actor);
+    return this.getTask(alias, actor);
   }
 
-  async completeToday(assignerId: number, itemId: number): Promise<void> {
-    await this.completeTask(itemId, { memberId: assignerId });
+  async completeToday(assignerSubject: string, alias: string): Promise<void> {
+    await this.completeTask(alias, actorForMemberSubject(assignerSubject));
   }
 
-  async uncompleteTask(itemId: number, actor: TaskActor = { admin: true }): Promise<Task> {
-    const task = await this.getTask(itemId, actor);
+  async uncompleteTask(alias: string, actor: TaskActor = { admin: true }): Promise<Task> {
+    const task = await this.getTask(alias, actor);
     if (!task.occursToday) {
       throw new InputError("This item does not occur today.");
     }
-    await this.#db.uncompleteItemAtomic.run({
-      itemId,
+    await this.#plurnk.setScheduleStatus(
+      alias,
+      "open",
+      actor.admin ? undefined : normalizePrincipalSubject(actor.actorSubject),
+    );
+    await this.#db.uncompleteTaskAtomic.run({
+      taskAlias: alias,
       occursOn: this.todayDate,
-      sticky: task.sticky ? 1 : 0,
-      isAdmin: actor.admin ? 1 : 0,
-      actorMemberId: actor.admin ? null : actor.memberId,
+      carryForward: task.rrule === null || task.sticky ? 1 : 0,
     });
-    return this.getTask(itemId, actor);
+    return this.getTask(alias, actor);
   }
 
-  async uncompleteToday(assignerId: number, itemId: number): Promise<void> {
-    await this.uncompleteTask(itemId, { memberId: assignerId });
+  async uncompleteToday(assignerSubject: string, alias: string): Promise<void> {
+    await this.uncompleteTask(alias, actorForMemberSubject(assignerSubject));
+  }
+
+  async #allocateAlias(prefix: "task" | "reward"): Promise<string> {
+    const existing = new Set((await this.#plurnk.listSchedules()).map((entry) => entry.alias));
+    for (let tries = 0; tries < 10_000; tries += 1) {
+      const row = await this.#db.allocateTaskSequence.get<{ seq: number }>();
+      const seq = row?.seq ?? 1;
+      const candidate = `${prefix}-${seq}`;
+      if (!existing.has(candidate)) {
+        return candidate;
+      }
+    }
+    throw new Error("Unable to allocate a unique Plurnk schedule alias.");
+  }
+
+  async #reconcileScheduleCompletions(occursOn: string): Promise<void> {
+    await this.#loadWorkspaceState(occursOn);
+  }
+
+  async #loadWorkspaceState(
+    occursOn: string,
+    onlyAlias?: string,
+  ): Promise<{
+    candidates: HydratedScheduleCandidate[];
+    completionsByAlias: Map<string, Set<string>>;
+    attemptsByAlias: Map<string, PlayAttemptRow[]>;
+    cardStatesByAlias: Map<string, PlayCardStateRow[]>;
+  }> {
+    const [schedules, actors, artifacts, completionRows, attemptRows, cardStateRows] =
+      await Promise.all([
+        this.#plurnk.listSchedules(),
+        this.#plurnk.listActors({ includeInactive: true }),
+        onlyAlias !== undefined
+          ? this.#db.getTaskPlayArtifact
+              .get<{ task_alias: string; content: string }>({ taskAlias: onlyAlias })
+              .then((row) => (row ? [row] : []))
+          : this.#db.listAllTaskPlayArtifacts.all<{ task_alias: string; content: string }>(),
+        onlyAlias !== undefined
+          ? this.#db.listTaskCompletionDates
+              .all<{ occurs_on: string }>({ taskAlias: onlyAlias, occursOn })
+              .then((rows) => rows.map((r) => ({ task_alias: onlyAlias, occurs_on: r.occurs_on })))
+          : this.#db.listAllCompletionDatesUpTo.all<{ task_alias: string; occurs_on: string }>({
+              occursOn,
+            }),
+        this.#db.listAllPlayAttemptsUpTo.all<PlayAttemptRow>({ occursOn }),
+        this.#db.listAllPlayCardStatesUpTo.all<PlayCardStateRow>({ occursOn }),
+      ]);
+
+    const actorBySubject = new Map<string, Member>();
+    for (const scim of actors) {
+      actorBySubject.set(scim.id, memberFromScimUser(scim));
+    }
+
+    const artifactByAlias = new Map<string, string>();
+    for (const artifact of artifacts) {
+      artifactByAlias.set(artifact.task_alias, artifact.content);
+    }
+
+    const completionsByAlias = new Map<string, Set<string>>();
+    for (const row of completionRows) {
+      const set = completionsByAlias.get(row.task_alias) ?? new Set<string>();
+      set.add(row.occurs_on);
+      completionsByAlias.set(row.task_alias, set);
+    }
+
+    const attemptsByAlias = new Map<string, PlayAttemptRow[]>();
+    for (const row of attemptRows) {
+      if (onlyAlias !== undefined && row.task_alias !== onlyAlias) continue;
+      const list = attemptsByAlias.get(row.task_alias) ?? [];
+      list.push(row);
+      attemptsByAlias.set(row.task_alias, list);
+    }
+
+    const cardStatesByAlias = new Map<string, PlayCardStateRow[]>();
+    for (const row of cardStateRows) {
+      if (onlyAlias !== undefined && row.task_alias !== onlyAlias) continue;
+      const list = cardStatesByAlias.get(row.task_alias) ?? [];
+      list.push(row);
+      cardStatesByAlias.set(row.task_alias, list);
+    }
+
+    const candidates: HydratedScheduleCandidate[] = [];
+    for (const entry of schedules) {
+      if (onlyAlias !== undefined && entry.alias !== onlyAlias) continue;
+      const hydrated = await this.#hydrateScheduleEntry(
+        entry,
+        occursOn,
+        actorBySubject,
+        artifactByAlias,
+        completionsByAlias,
+      );
+      if (hydrated) {
+        candidates.push(hydrated);
+      }
+    }
+
+    candidates.sort(
+      (a, b) => a.createdAtOrder.localeCompare(b.createdAtOrder) || a.alias.localeCompare(b.alias),
+    );
+
+    return {
+      candidates,
+      completionsByAlias,
+      attemptsByAlias,
+      cardStatesByAlias,
+    };
+  }
+
+  async #hydrateScheduleEntry(
+    entry: PlurnkScheduleEntry,
+    occursOn: string,
+    actorBySubject: ReadonlyMap<string, Member>,
+    artifactByAlias: ReadonlyMap<string, string>,
+    completionsByAlias: Map<string, Set<string>>,
+  ): Promise<HydratedScheduleCandidate | null> {
+    if (entry.state === "disabled") return null;
+    const def = entry.definition;
+    const rawTitle = typeof def.title === "string" ? def.title.trim() : "";
+    const rawAssignee = typeof def.assignee === "string" ? def.assignee.trim() : "";
+    const rawRule = typeof def.rule === "string" ? def.rule.trim() : "";
+    if (!rawTitle || !rawAssignee.startsWith("acp://") || !rawRule) {
+      return null;
+    }
+
+    const assigneeSubject = normalizePrincipalSubject(rawAssignee);
+    if (!assigneeSubject) return null;
+    const assignee = actorBySubject.get(assigneeSubject) ?? {
+      subject: assigneeSubject,
+      uri: `acp://${assigneeSubject}`,
+      username: assigneeSubject,
+      displayName: assigneeSubject,
+      avatarUrl: null,
+    };
+
+    const rawOwner = typeof def.owner === "string" ? def.owner.trim() : "";
+    let assigner: Member;
+    if (!rawOwner || rawOwner.startsWith("session://")) {
+      const baseAgent = this.agent();
+      assigner = rawOwner ? { ...baseAgent, uri: rawOwner } : baseAgent;
+    } else if (rawOwner.startsWith("acp://")) {
+      const ownerSubject = normalizePrincipalSubject(rawOwner);
+      assigner = actorBySubject.get(ownerSubject) ?? {
+        subject: ownerSubject,
+        uri: `acp://${ownerSubject}`,
+        username: ownerSubject,
+        displayName: ownerSubject,
+        avatarUrl: null,
+      };
+    } else {
+      assigner = this.agent();
+    }
+
+    let decoded: ReturnType<typeof Recurrence.fromPlurnkRule>;
+    try {
+      decoded = Recurrence.fromPlurnkRule(
+        rawRule,
+        Boolean(def.sticky),
+        this.#timeZone,
+        this.#clock().getTime(),
+      );
+    } catch {
+      return null;
+    }
+
+    const playContent = artifactByAlias.get(entry.alias) ?? null;
+    const rawEmoji = typeof def[VENDOR_EMOJI] === "string" ? def[VENDOR_EMOJI].trim() : "";
+    const emoji = rawEmoji || (playContent ? "🎮" : "📋");
+    const note =
+      typeof def.description === "string" && def.description.trim().length > 0
+        ? def.description.trim()
+        : null;
+
+    const rawRewardRecipient =
+      typeof def[VENDOR_REWARD_RECIPIENT] === "string"
+        ? normalizePrincipalSubject(def[VENDOR_REWARD_RECIPIENT])
+        : null;
+    const rawRewardAmount =
+      typeof def[VENDOR_REWARD_AMOUNT] === "number" &&
+      Number.isSafeInteger(def[VENDOR_REWARD_AMOUNT])
+        ? def[VENDOR_REWARD_AMOUNT]
+        : null;
+
+    const completedDates = completionsByAlias.get(entry.alias) ?? new Set<string>();
+    const detail = entry.detail;
+
+    // Reconcile native Plurnk `done` / `open` transitions (e.g. settled directly by the agent via `plurnk.schedule`).
+    if (detail?.status === "done" && typeof detail.doneAt === "string") {
+      try {
+        const doneDate = formatCalendarDate(detail.doneAt, this.#timeZone);
+        if (doneDate <= occursOn && !completedDates.has(doneDate)) {
+          await this.#db.recordTaskCompletion.run({
+            taskAlias: entry.alias,
+            occursOn: doneDate,
+            completedBySubject: assigner.subject,
+          });
+          completedDates.add(doneDate);
+          completionsByAlias.set(entry.alias, completedDates);
+        }
+      } catch {
+        // Ignore unparseable external timestamp.
+      }
+    } else if (
+      detail &&
+      detail.status !== "done" &&
+      detail.occurrence !== null &&
+      completedDates.has(occursOn)
+    ) {
+      await this.#db.uncompleteTaskAtomic.run({
+        taskAlias: entry.alias,
+        occursOn,
+        carryForward: decoded.rrule === null || decoded.sticky ? 1 : 0,
+      });
+      completedDates.delete(occursOn);
+    }
+
+    const createdAtOrder =
+      typeof def[VENDOR_CREATED_AT] === "string" ? def[VENDOR_CREATED_AT] : `9999-${entry.alias}`;
+
+    return {
+      alias: entry.alias,
+      emoji,
+      title: rawTitle,
+      note,
+      assigner,
+      assignee,
+      startsOn: decoded.startsOn,
+      rrule: decoded.rrule,
+      sticky: decoded.rrule === null || decoded.sticky,
+      parsedRule: decoded.parsed,
+      rewardRecipientSubject:
+        rawRewardRecipient && rawRewardAmount !== null ? rawRewardRecipient : null,
+      rewardAmount: rawRewardRecipient && rawRewardAmount !== null ? rawRewardAmount : null,
+      playContent,
+      plurnkStatus: detail?.status ?? "open",
+      plurnkOccurrence: detail?.occurrence ?? null,
+      createdAtOrder,
+    };
   }
 
   async #validateRewardFields({
-    rewardRecipientId,
+    rewardRecipientSubject,
     rewardAmount,
     recurrence,
     startsOn,
-    excludingItemId,
+    excludingAlias,
     skipCapCheck = false,
   }: {
-    rewardRecipientId: number | null;
+    rewardRecipientSubject: string | null;
     rewardAmount: number | null;
     recurrence: RecurrenceInput;
     startsOn: string;
-    excludingItemId: number | null;
+    excludingAlias: string | null;
     skipCapCheck?: boolean;
   }): Promise<{
-    rewardRecipientId: number | null;
+    rewardRecipientSubject: string | null;
     rewardAmount: number | null;
     rewardCap: number | null;
   }> {
-    if (rewardRecipientId === null && rewardAmount === null) {
-      return { rewardRecipientId: null, rewardAmount: null, rewardCap: null };
+    if (rewardRecipientSubject === null && rewardAmount === null) {
+      return { rewardRecipientSubject: null, rewardAmount: null, rewardCap: null };
     }
-    if (rewardRecipientId === null || rewardAmount === null) {
-      throw new InputError("rewardRecipientId and rewardAmount must be provided together.");
+    if (rewardRecipientSubject === null || rewardAmount === null) {
+      throw new InputError("rewardRecipient and rewardAmount must be provided together.");
     }
-    const recipient = await this.#assertAssignableMember(rewardRecipientId);
+    const recipient = await this.#assertAssignableMember(rewardRecipientSubject);
     const { unit, dailyCap, tomorrowCap } = this.#rewards;
     if (
       !Number.isSafeInteger(rewardAmount) ||
@@ -1492,25 +2137,29 @@ export default class Planner {
       throw new InputError("Reward payouts must use repeat 'once' (persistent until settled).");
     }
     if (skipCapCheck) {
-      return { rewardRecipientId, rewardAmount, rewardCap: null };
+      return {
+        rewardRecipientSubject: recipient.subject,
+        rewardAmount,
+        rewardCap: null,
+      };
     }
 
     const todayDate = this.todayDate;
-    const tomorrowDate = shiftCalendarDate(todayDate, 1);
+    const tomorrowDate = Recurrence.addDays(todayDate, 1);
     if (startsOn > tomorrowDate) {
       throw new InputError(
         `Pre-banking is capped to tomorrow (${tomorrowDate}, up to ${tomorrowCap} ${unit}); payouts cannot be scheduled for ${startsOn}.`,
       );
     }
 
-    const rows = await this.#db.listRewardPayoutItems.all<RewardPayoutRow>({
-      recipientId: rewardRecipientId,
+    const rows = await this.#db.listRewardPayouts.all<RewardPayoutRow>({
+      recipientSubject: recipient.subject,
       occursOn: todayDate,
     });
-    const otherRows = rows.filter((row) => row.id !== excludingItemId);
+    const otherRows = rows.filter((row) => row.task_alias !== excludingAlias);
     const sameDayTotal = otherRows
       .filter((row) => row.starts_on === startsOn)
-      .reduce((sum, row) => sum + row.reward_amount, 0);
+      .reduce((sum, row) => sum + row.amount, 0);
 
     if (startsOn === todayDate) {
       if (sameDayTotal + rewardAmount > dailyCap) {
@@ -1518,42 +2167,47 @@ export default class Planner {
           `${recipient.displayName} already has ${sameDayTotal}/${dailyCap} ${unit} on ${todayDate}; adding ${rewardAmount} ${unit} exceeds the daily ${dailyCap} ${unit} cap.`,
         );
       }
-      return { rewardRecipientId, rewardAmount, rewardCap: dailyCap };
+      return {
+        rewardRecipientSubject: recipient.subject,
+        rewardAmount,
+        rewardCap: dailyCap,
+      };
     }
 
     const furtherAheadTotal = otherRows
       .filter((row) => row.starts_on > tomorrowDate)
-      .reduce((sum, row) => sum + row.reward_amount, 0);
+      .reduce((sum, row) => sum + row.amount, 0);
     if (furtherAheadTotal > 0 || sameDayTotal + rewardAmount > tomorrowCap) {
       throw new InputError(
         `${recipient.displayName}'s tomorrow pre-bank cap (${tomorrowCap} ${unit} on ${tomorrowDate}) cannot fit ${rewardAmount} ${unit} (already pre-banked: ${sameDayTotal} on ${tomorrowDate}${furtherAheadTotal > 0 ? ` plus ${furtherAheadTotal} further ahead` : ""}).`,
       );
     }
-    return { rewardRecipientId, rewardAmount, rewardCap: tomorrowCap };
+    return {
+      rewardRecipientSubject: recipient.subject,
+      rewardAmount,
+      rewardCap: tomorrowCap,
+    };
   }
 
-  #isAssignableSubject(subject: string): boolean {
-    if (subject.startsWith("agent:")) return false;
-    return !this.#rosterSubjects || this.#rosterSubjects.has(subject);
-  }
-
-  async #assertAssignableMember(memberId: number): Promise<Member> {
+  async #assertAssignableMember(subjectOrUri: string): Promise<Member> {
+    const raw = subjectOrUri.trim();
+    if (
+      raw === this.#agentProfile.subject ||
+      raw.startsWith("agent:") ||
+      raw.startsWith("session://")
+    ) {
+      throw new InputError(
+        `Tasks must be assigned to an active human member, not ${this.#agentProfile.displayName}.`,
+      );
+    }
     let assignee: Member;
     try {
-      assignee = await this.member(memberId);
+      assignee = await this.member(raw);
     } catch (error) {
       if (error instanceof NotFoundError) {
         throw new InputError("The assignee must be an active member.");
       }
       throw error;
-    }
-    if (assignee.subject.startsWith("agent:")) {
-      throw new InputError(
-        `Tasks must be assigned to a human member from list_members.members, not ${this.#agentProfile.displayName}.`,
-      );
-    }
-    if (!this.#isAssignableSubject(assignee.subject)) {
-      throw new InputError("The assignee must be an active member.");
     }
     return assignee;
   }

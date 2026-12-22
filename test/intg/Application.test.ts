@@ -1,8 +1,9 @@
 import assert from "node:assert/strict";
-import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { createServer, type Server } from "node:http";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { afterEach, beforeEach, describe, test } from "node:test";
 import { Client, StreamableHTTPClientTransport } from "@modelcontextprotocol/client";
 import { SkillsClient } from "@modelcontextprotocol/client/ext/skills";
@@ -11,9 +12,12 @@ import { issueAgentAccessToken } from "../../src/auth/AgentAccessToken.ts";
 import type IdentityProvider from "../../src/auth/IdentityProvider.ts";
 import type { AuthorizationRequest, OAuthTransaction } from "../../src/auth/IdentityProvider.ts";
 import Config from "../../src/Config.ts";
+import PlurnkChatGateway, { createPlurnkClient } from "../../src/chat/PlurnkChatGateway.ts";
 import createApp from "../../src/createApp.ts";
 import type { IdentityProfile } from "../../src/planner/Planner.ts";
 import Planner from "../../src/planner/Planner.ts";
+import { AcpPlurnkWorkspace } from "../../src/plurnk/PlurnkWorkspace.ts";
+import { startTestPlurnkDaemon } from "../helpers/plurnkDaemon.ts";
 
 const SESSION_SECRET = "integration-test-session-secret-that-is-long-enough";
 
@@ -74,10 +78,10 @@ function csrf(html: string): string {
   return value;
 }
 
-function itemId(html: string): number {
-  const value = html.match(/data-item-id="(\d+)"/)?.[1];
-  assert.ok(value, "page must render an item id");
-  return Number(value);
+function itemId(html: string): string {
+  const value = html.match(/data-item-id="([a-z][a-z0-9-]*)"/)?.[1];
+  assert.ok(value, "page must render a schedule alias item id");
+  return value;
 }
 
 function formBody(properties: Record<string, string | string[]>): URLSearchParams {
@@ -89,9 +93,9 @@ function formBody(properties: Record<string, string | string[]>): URLSearchParam
 }
 
 async function listen(server: Server): Promise<string> {
-  await new Promise<void>((resolve, reject) => {
-    server.once("error", reject);
-    server.listen(0, "127.0.0.1", () => resolve());
+  await new Promise<void>((resolveListen, rejectListen) => {
+    server.once("error", rejectListen);
+    server.listen(0, "127.0.0.1", () => resolveListen());
   });
   const address = server.address();
   assert.ok(address && typeof address === "object");
@@ -100,8 +104,8 @@ async function listen(server: Server): Promise<string> {
 
 async function close(server: Server): Promise<void> {
   server.closeAllConnections();
-  await new Promise<void>((resolve, reject) => {
-    server.close((error) => (error ? reject(error) : resolve()));
+  await new Promise<void>((resolveClose, rejectClose) => {
+    server.close((error) => (error ? rejectClose(error) : resolveClose()));
   });
 }
 
@@ -233,7 +237,7 @@ describe("composed application", () => {
         _csrf: csrf(newHtml),
         title: "Practice multiplication",
         emoji: "✖️",
-        assignee_id: String(bobMember.id),
+        assignee_subject: bobMember.subject,
         starts_on: "2026-08-23",
         repeat: "daily",
         interval: "1",
@@ -472,16 +476,12 @@ describe("composed application", () => {
     assert.match(await (await agent.request("/")).text(), /Signed in as Agent Inspector/);
 
     assert.equal((await new Browser(baseUrl).request("/__test__/signin/1001")).status, 303);
-    const agentMember = await planner.memberBySubject("agent:inspector");
     const familyMember = await planner.memberBySubject("1001");
-    assert.ok(agentMember && familyMember);
+    assert.ok(familyMember);
     const newPage = await agent.request("/items/new");
     const newHtml = await newPage.text();
-    assert.doesNotMatch(
-      newHtml,
-      new RegExp(`<option value="${agentMember.id}"[^>]*>Agent Inspector`),
-    );
-    assert.match(newHtml, new RegExp(`<option value="${familyMember.id}"[^>]*>Member 1001`));
+    assert.doesNotMatch(newHtml, /Agent Inspector<\/option>/);
+    assert.match(newHtml, new RegExp(`<option value="${familyMember.subject}"[^>]*>Member 1001`));
     const rejected = await agent.request("/items", {
       method: "POST",
       headers: { "Content-Type": "application/x-www-form-urlencoded" },
@@ -489,7 +489,7 @@ describe("composed application", () => {
         _csrf: csrf(newHtml),
         title: "Assign inspection identity",
         emoji: "🔎",
-        assignee_id: String(agentMember.id),
+        assignee_subject: "agent:inspector",
         starts_on: planner.todayDate,
         repeat: "once",
         interval: "1",
@@ -504,7 +504,7 @@ describe("composed application", () => {
         _csrf: csrf(newHtml),
         title: "Inspect production",
         emoji: "🔎",
-        assignee_id: String(familyMember.id),
+        assignee_subject: familyMember.subject,
         starts_on: planner.todayDate,
         repeat: "once",
         interval: "1",
@@ -519,7 +519,7 @@ describe("composed application", () => {
     assert.equal(replay.status, 403);
   });
 
-  test("OIDC callback consumes its transaction, rotates the session, and maps the roster", async () => {
+  test("OIDC callback consumes its transaction, rotates the session, and maps the SCIM roster", async () => {
     const provider = await restartWithIdentity(
       {
         subject: "1001",
@@ -567,7 +567,7 @@ describe("composed application", () => {
     assert.equal((await browser.request("/")).headers.get("location"), "/signin");
   });
 
-  test("Funishments MCP endpoint (/mcp) serves SEP-2640 skills and provides administrative control over the board", async () => {
+  test("Funishments MCP endpoint (/mcp) serves SEP-2640 skills and narrows tools strictly to Play decks, capped rewards, and media", async () => {
     const alice = new Browser(baseUrl);
     const bob = new Browser(baseUrl);
     assert.equal((await alice.request("/__test__/signin/1001")).status, 303);
@@ -619,22 +619,17 @@ describe("composed application", () => {
       assert.ok(playSkillEntry);
       const playManifest = await skillsClient.read(playSkillEntry);
       assert.equal(playManifest.verified, true);
-      assert.match(playManifest.body ?? "", /Magic Markdown/u);
+      assert.match(playManifest.body ?? "", /set_play_deck/u);
 
       const toolsList = await client.listTools();
       assert.deepEqual(toolsList.tools.map(({ name }) => name).sort(), [
-        "complete_task",
-        "create_task",
-        "delete_task",
+        "get_play_task",
         "get_reward_ledger",
-        "get_task",
         "issue_reward",
-        "list_members",
-        "list_tasks",
+        "list_play_tasks",
         "reopen_play_card",
         "save_chat_media",
-        "uncomplete_task",
-        "update_task",
+        "set_play_deck",
       ]);
 
       const parseToolJson = (result: Awaited<ReturnType<typeof client.callTool>>) => {
@@ -643,130 +638,20 @@ describe("composed application", () => {
         return JSON.parse(block.text);
       };
 
-      const membersPayload = parseToolJson(
-        await client.callTool({ name: "list_members", arguments: {} }),
-      );
-      assert.equal(membersPayload.agent.subject, "agent:assistant");
-      assert.equal(membersPayload.agent.avatarUrl, "/agent.svg");
-      assert.equal(membersPayload.members.length, 2);
-      const bobMember = membersPayload.members.find(
-        (m: { subject: string }) => m.subject === "1002",
-      );
-      assert.ok(bobMember);
-
-      const createdPayload = parseToolJson(
-        await client.callTool({
-          name: "create_task",
-          arguments: {
-            title: "Brush teeth before bed",
-            assigneeId: bobMember.id,
-            emoji: "🪥",
-            recurrence: { repeat: "daily", interval: 1 },
-          },
-        }),
-      );
-      const agentTask = createdPayload.task;
-      assert.equal(agentTask.title, "Brush teeth before bed");
-      assert.equal(agentTask.assigner.subject, "agent:assistant");
-      assert.equal(agentTask.assigner.avatarUrl, "/agent.svg");
-      assert.equal(agentTask.assignee.id, bobMember.id);
-
-      const bobHtml = await (await bob.request("/")).text();
-      assert.match(bobHtml, /Brush teeth before bed/);
-      assert.match(bobHtml, /src="\/agent\.svg"/);
-      assert.match(bobHtml, /data-status="assigned-incomplete"/);
-
-      const invalidAssign = await client.callTool({
-        name: "create_task",
-        arguments: {
-          title: "Invalid self-assign to Assistant",
-          assigneeId: membersPayload.agent.id,
-        },
+      // Alice creates a task on the board; MCP attaches a Play deck onto that Plurnk schedule alias.
+      const humanPlay = await planner.createItem("1001", {
+        title: "Times Table Sprint",
+        emoji: "🕹️",
+        assigneeSubject: "1002",
+        startsOn: "2026-08-23",
+        recurrence: { repeat: "once", interval: 1, weekdays: [] },
       });
-      assert.equal(invalidAssign.isError, true);
-      assert.match(parseToolJson(invalidAssign).message, /list_members\.members, not Assistant/);
 
-      const updatedPayload = parseToolJson(
+      const attachedPayload = parseToolJson(
         await client.callTool({
-          name: "update_task",
+          name: "set_play_deck",
           arguments: {
-            itemId: agentTask.id,
-            title: "Brush and floss teeth",
-          },
-        }),
-      );
-      assert.equal(updatedPayload.task.title, "Brush and floss teeth");
-      assert.equal(updatedPayload.task.recurrence.repeat, "daily");
-
-      const agentSubmit = await bob.request(`/items/${agentTask.id}/submit`, {
-        method: "POST",
-        headers: { "Content-Type": "application/x-www-form-urlencoded" },
-        body: formBody({ _csrf: csrf(bobHtml) }),
-      });
-      assert.equal(agentSubmit.status, 303);
-      const bobChatAfterAgentSubmit = await (await bob.request("/chat/messages")).json();
-      assert.equal(
-        bobChatAfterAgentSubmit.messages.length,
-        2,
-        "submitting an Assistant-assigned task wakes Assistant",
-      );
-      assert.match(
-        bobChatAfterAgentSubmit.messages[0].text,
-        /\*\*Member 1002\*\* \(@member_1002\) submitted \*\*🪥 Brush and floss teeth\*\* \(task #\d+\) for approval!/,
-      );
-      assert.match(bobChatAfterAgentSubmit.messages[1].text, /Pong:/);
-
-      const completedPayload = parseToolJson(
-        await client.callTool({
-          name: "complete_task",
-          arguments: { itemId: agentTask.id },
-        }),
-      );
-      assert.equal(completedPayload.task.verifiedToday, true);
-      assert.equal(completedPayload.task.lastCompletedOn, "2026-08-23");
-      assert.match(await (await bob.request("/")).text(), /data-status="assigned-verified"/);
-
-      const uncompletedPayload = parseToolJson(
-        await client.callTool({
-          name: "uncomplete_task",
-          arguments: { itemId: agentTask.id },
-        }),
-      );
-      assert.equal(uncompletedPayload.task.verifiedToday, false);
-      assert.equal(uncompletedPayload.task.lastCompletedOn, null);
-
-      const resourceResult = await client.readResource({ uri: "mcp:///tasks" });
-      const resourceBlock = resourceResult.contents[0];
-      assert.ok(resourceBlock && "text" in resourceBlock);
-      const snapshot = JSON.parse(resourceBlock.text);
-      assert.equal(snapshot.agent.subject, "agent:assistant");
-      assert.equal(snapshot.tasks.length, 1);
-      assert.equal(snapshot.tasks[0].title, "Brush and floss teeth");
-
-      const deletedPayload = parseToolJson(
-        await client.callTool({
-          name: "delete_task",
-          arguments: { itemId: agentTask.id },
-        }),
-      );
-      assert.equal(deletedPayload.deleted, true);
-      assert.doesNotMatch(
-        await (await bob.request("/")).text(),
-        /<span data-item-name>Brush and floss teeth<\/span>/,
-      );
-
-      const aliceMember = membersPayload.members.find(
-        (m: { subject: string }) => m.subject === "1001",
-      );
-      assert.ok(aliceMember);
-      const playPayload = parseToolJson(
-        await client.callTool({
-          name: "create_task",
-          arguments: {
-            title: "Times Table Sprint",
-            assignerId: aliceMember.id,
-            assigneeId: bobMember.id,
-            emoji: "🕹️",
+            alias: humanPlay.id,
             content: [
               "### Question 1",
               "What is $6 \\times 7$?",
@@ -781,7 +666,7 @@ describe("composed application", () => {
           },
         }),
       );
-      const playTask = playPayload.task;
+      const playTask = attachedPayload.task;
       assert.equal(playTask.hasPlay, true);
       assert.equal(playTask.playUrl, `/play/${playTask.id}`);
 
@@ -799,7 +684,7 @@ describe("composed application", () => {
           _csrf: csrf(aliceEditPlayHtml),
           title: "Times Table Sprint",
           emoji: "🕹️",
-          assignee_id: String(bobMember.id),
+          assignee_subject: "1002",
           starts_on: "2026-08-23",
           repeat: "once",
           interval: "1",
@@ -862,14 +747,14 @@ describe("composed application", () => {
       const bobChatAfterPlay = await (await bob.request("/chat/messages")).json();
       assert.equal(
         bobChatAfterPlay.messages.length,
-        2,
+        0,
         "finishing a human-assigned Play deck does not wake Assistant",
       );
 
       const inspectedPlay = parseToolJson(
         await client.callTool({
-          name: "get_task",
-          arguments: { id: playTask.id },
+          name: "get_play_task",
+          arguments: { alias: playTask.id },
         }),
       );
       assert.equal(inspectedPlay.task.verifiedToday, true);
@@ -897,26 +782,14 @@ describe("composed application", () => {
       assert.equal(replayReset.status, 303);
       assert.match(await (await bob.request("/")).text(), /data-status="assigned-verified"/);
 
-      const replayCard1Html = await (await bob.request(`/play/${playTask.id}`)).text();
-      assert.match(replayCard1Html, /Card 1 of 2/);
-      await bob.request(`/play/${playTask.id}/attempt`, {
-        method: "POST",
-        headers: { "Content-Type": "application/x-www-form-urlencoded" },
-        body: formBody({ _csrf: csrf(replayCard1Html), submission: "1" }),
-      });
-      const replayCard2Html = await (await bob.request(`/play/${playTask.id}`)).text();
-      await bob.request(`/play/${playTask.id}/attempt`, {
-        method: "POST",
-        headers: { "Content-Type": "application/x-www-form-urlencoded" },
-        body: formBody({ _csrf: csrf(replayCard2Html), submission: "Replay practice!" }),
-      });
-
+      // Minting a new agent-owned Play obligation in one call via set_play_deck:
       const agentPlay = parseToolJson(
         await client.callTool({
-          name: "create_task",
+          name: "set_play_deck",
           arguments: {
+            alias: "owl-fact-activity",
             title: "Owl Fact Activity",
-            assigneeId: bobMember.id,
+            assignee: "acp://1002",
             emoji: "🦉",
             content: [
               "Write one fact about owls:",
@@ -925,7 +798,9 @@ describe("composed application", () => {
           },
         }),
       ).task;
+      assert.equal(agentPlay.id, "owl-fact-activity");
       assert.equal(agentPlay.assigner.subject, "agent:assistant");
+      assert.equal(agentPlay.assigner.uri, "session://assistant");
       const agentPlayHtml = await (await bob.request(`/play/${agentPlay.id}`)).text();
       await bob.request(`/play/${agentPlay.id}/attempt`, {
         method: "POST",
@@ -935,15 +810,15 @@ describe("composed application", () => {
       const bobChatAfterAgentPlay = await (await bob.request("/chat/messages")).json();
       assert.equal(
         bobChatAfterAgentPlay.messages.length,
-        4,
-        "finishing an Assistant-assigned Play deck wakes Assistant",
+        2,
+        "finishing an Assistant-assigned Play deck dispatches telemetry to Assistant",
       );
       assert.match(
-        bobChatAfterAgentPlay.messages[2].text,
-        /\*\*Member 1002\*\* \(@member_1002\) completed \[🦉 Owl Fact Activity\]\(\/play\/\d+\) \(task #\d+\)!/,
+        bobChatAfterAgentPlay.messages[0].text,
+        /\*\*Member 1002\*\* \(@member_1002\) completed \[🦉 Owl Fact Activity\]\(\/play\/owl-fact-activity\) \(`owl-fact-activity`\)!/,
       );
-      assert.match(bobChatAfterAgentPlay.messages[2].text, /Owls fly silently\./);
-      assert.match(bobChatAfterAgentPlay.messages[3].text, /Pong:/);
+      assert.match(bobChatAfterAgentPlay.messages[0].text, /Owls fly silently\./);
+      assert.match(bobChatAfterAgentPlay.messages[1].text, /Pong:/);
 
       const agentCompletedHtml = await (await bob.request(`/play/${agentPlay.id}`)).text();
       await bob.request(`/play/${agentPlay.id}/reset`, {
@@ -960,58 +835,17 @@ describe("composed application", () => {
       const bobChatAfterReplay = await (await bob.request("/chat/messages")).json();
       assert.equal(
         bobChatAfterReplay.messages.length,
-        4,
+        2,
         "practice replays never re-wake Assistant",
       );
-      await client.callTool({ name: "delete_task", arguments: { id: agentPlay.id } });
 
-      const midnightRolloverTask = parseToolJson(
+      const listedPlayTasks = parseToolJson(
         await client.callTool({
-          name: "create_task",
-          arguments: {
-            title: "Midnight rollover check",
-            assigneeId: bobMember.id,
-            startsOn: "2026-08-22",
-          },
+          name: "list_play_tasks",
+          arguments: { assignee: "acp://1002" },
         }),
       );
-      assert.equal(midnightRolloverTask.task.startsOn, "2026-08-23");
-
-      await client.callTool({
-        name: "delete_task",
-        arguments: { id: midnightRolloverTask.task.id },
-      });
-
-      const boundedYearlyTask = parseToolJson(
-        await client.callTool({
-          name: "create_task",
-          arguments: {
-            title: "Mother's Day brunch",
-            assigneeId: bobMember.id,
-            startsOn: "2026-08-23",
-            recurrence: {
-              repeat: "yearly",
-              yearlyMonth: 5,
-              yearlyOrdinal: 2,
-              yearlyWeekday: "SU",
-              count: 2,
-            },
-          },
-        }),
-      );
-      assert.equal(
-        boundedYearlyTask.task.rrule,
-        "FREQ=YEARLY;BYMONTH=5;BYDAY=SU;BYSETPOS=2;COUNT=2",
-      );
-      await client.callTool({
-        name: "delete_task",
-        arguments: { id: boundedYearlyTask.task.id },
-      });
-
-      await client.callTool({
-        name: "delete_task",
-        arguments: { id: playTask.id },
-      });
+      assert.equal(listedPlayTasks.tasks.length, 2);
 
       const mediaPayload = parseToolJson(
         await client.callTool({
@@ -1049,13 +883,12 @@ describe("composed application", () => {
       assert.match(authedSkillMedia.headers.get("content-type") ?? "", /^image\/svg\+xml/);
       assert.match(await authedSkillMedia.text(), /<path d="M1 7L7 1"\/>/);
 
-      assert.ok(aliceMember);
       const issuedToday = parseToolJson(
         await client.callTool({
           name: "issue_reward",
           arguments: {
-            recipientId: bobMember.id,
-            payerId: aliceMember.id,
+            recipient: "acp://1002",
+            payer: "acp://1001",
             amount: 300,
             title: "Plant Science Close-Reading Sweep",
           },
@@ -1068,8 +901,8 @@ describe("composed application", () => {
         await client.callTool({
           name: "issue_reward",
           arguments: {
-            recipientId: bobMember.id,
-            payerId: aliceMember.id,
+            recipient: "1002",
+            payer: "1001",
             amount: 150,
             title: "Evening Momentum Bonus",
           },
@@ -1081,8 +914,8 @@ describe("composed application", () => {
       const overCapAttempt = await client.callTool({
         name: "issue_reward",
         arguments: {
-          recipientId: bobMember.id,
-          payerId: aliceMember.id,
+          recipient: "1002",
+          payer: "1001",
           amount: 25,
           title: "Overflow pre-bank",
         },
@@ -1092,17 +925,25 @@ describe("composed application", () => {
       const ledgerRead = parseToolJson(
         await client.callTool({
           name: "get_reward_ledger",
-          arguments: { recipientId: bobMember.id },
+          arguments: { recipient: "acp://1002" },
         }),
       );
       assert.equal(ledgerRead.recipients[0].unsettledTotal, 450);
 
+      const resourceResult = await client.readResource({ uri: "mcp:///play-and-rewards" });
+      const resourceBlock = resourceResult.contents[0];
+      assert.ok(resourceBlock && "text" in resourceBlock);
+      const snapshot = JSON.parse(resourceBlock.text);
+      assert.equal(snapshot.playTasks.length, 2);
+      assert.equal(snapshot.rewardLedger.recipients[0].unsettledTotal, 450);
+
       const closeReadingTask = parseToolJson(
         await client.callTool({
-          name: "create_task",
+          name: "set_play_deck",
           arguments: {
+            alias: "botany-close-reading",
             title: "Botany Close-Reading Lab",
-            assigneeId: bobMember.id,
+            assignee: "acp://1002",
             emoji: "🌿",
             content: [
               "### 📖 Stomata & Guard Cells",
@@ -1122,7 +963,6 @@ describe("composed application", () => {
         }),
       ).task;
 
-      // Card 1: reading view records dwell start, then Continue advances to multi-select Card 2
       const closeCard1Html = await (await bob.request(`/play/${closeReadingTask.id}`)).text();
       await bob.request(`/play/${closeReadingTask.id}/attempt`, {
         method: "POST",
@@ -1130,7 +970,6 @@ describe("composed application", () => {
         body: formBody({ _csrf: csrf(closeCard1Html), submission: "continue" }),
       });
 
-      // Card 2 renders collapsible reference passage + multi-select checkboxes
       const closeCard2Html = await (await bob.request(`/play/${closeReadingTask.id}`)).text();
       assert.match(closeCard2Html, /id="play-reference"/u);
       assert.match(closeCard2Html, /id="play-multiselect"/u);
@@ -1144,7 +983,6 @@ describe("composed application", () => {
         body: multiParams.toString(),
       });
 
-      // Card 3: submit low-effort reflection, then Assistant bounces ONLY Card 3 via reopen_play_card
       const closeCard3Html = await (await bob.request(`/play/${closeReadingTask.id}`)).text();
       await bob.request(`/play/${closeReadingTask.id}/attempt`, {
         method: "POST",
@@ -1156,7 +994,7 @@ describe("composed application", () => {
         await client.callTool({
           name: "reopen_play_card",
           arguments: {
-            itemId: closeReadingTask.id,
+            alias: closeReadingTask.id,
             cardNumber: 3,
             feedback: "Check the **Stomata** passage above—why is desert night air safer?",
           },
@@ -1177,13 +1015,9 @@ describe("composed application", () => {
         }),
       });
       const finalCheck = parseToolJson(
-        await client.callTool({ name: "get_task", arguments: { itemId: closeReadingTask.id } }),
+        await client.callTool({ name: "get_play_task", arguments: { alias: closeReadingTask.id } }),
       );
       assert.equal(finalCheck.task.verifiedToday, true);
-
-      await client.callTool({ name: "delete_task", arguments: { id: closeReadingTask.id } });
-      await client.callTool({ name: "delete_task", arguments: { id: issuedToday.task.id } });
-      await client.callTool({ name: "delete_task", arguments: { id: issuedPrebank.task.id } });
     } finally {
       await client.close();
     }
@@ -1233,10 +1067,10 @@ describe("composed application", () => {
     await planner.createTask(
       {
         title: "Read chapter 3",
-        assigneeId: aliceMember.id,
+        assigneeSubject: aliceMember.subject,
         content: "Finished chapter 3?\n- [x] Yes",
       },
-      { memberId: aliceMember.id },
+      { actorSubject: aliceMember.subject },
     );
 
     const taskResponse = await alice.request("/");
@@ -1317,7 +1151,7 @@ describe("composed application", () => {
         _csrf: csrf(newHtml),
         title: "Thanksgiving prep",
         emoji: "🦃",
-        assignee_id: String(bobMember.id),
+        assignee_subject: bobMember.subject,
         starts_on: "2026-08-23",
         repeat: "yearly",
         interval: "1",
@@ -1334,7 +1168,7 @@ describe("composed application", () => {
     const tasks = await planner.listTasks();
     const created = tasks.find((task) => task.title === "Thanksgiving prep");
     assert.ok(created);
-    assert.equal(created.rrule, "FREQ=YEARLY;BYMONTH=11;BYDAY=TH;BYSETPOS=4;COUNT=3");
+    assert.equal(created.rrule, "FREQ=YEARLY;COUNT=3;BYDAY=TH;BYMONTH=11;BYSETPOS=4");
 
     const editHtml = await (await alice.request(`/items/${created.id}/edit`)).text();
     assert.match(editHtml, /id="recurrence-preview"/);
@@ -1347,7 +1181,7 @@ describe("composed application", () => {
         _csrf: csrf(newHtml),
         title: "Spirit Day jersey",
         emoji: "👕",
-        assignee_id: String(bobMember.id),
+        assignee_subject: bobMember.subject,
         starts_on: "2026-08-23",
         repeat: "single-day",
       }),
@@ -1361,7 +1195,7 @@ describe("composed application", () => {
     assert.equal(singleDayTask.rrule, "FREQ=DAILY;COUNT=1");
     assert.equal(singleDayTask.recurrence.repeat, "single-day");
 
-    await planner.completeTask(singleDayTask.id, { memberId: aliceMember.id });
+    await planner.completeTask(singleDayTask.id, { actorSubject: aliceMember.subject });
     const todayAfterSingleDay = await (await alice.request("/")).text();
     assert.match(todayAfterSingleDay, /Spirit Day jersey/);
     assert.doesNotMatch(todayAfterSingleDay, /data-item-streak/);
@@ -1371,7 +1205,7 @@ describe("composed application", () => {
     assert.doesNotMatch(singleDayEditHtml, /data-recurrence-preview="/);
   });
 
-  test("persists optional plain-text task notes across forms, Today, and MCP", async () => {
+  test("persists optional plain-text task notes and sticky flags across forms and Today", async () => {
     const alice = new Browser(baseUrl);
     const bob = new Browser(baseUrl);
     assert.equal((await alice.request("/__test__/signin/1001")).status, 303);
@@ -1389,7 +1223,7 @@ describe("composed application", () => {
         title: "Piano warmup",
         emoji: "🎹",
         note: "Scales <C major>\n10 minutes slow",
-        assignee_id: String(bobMember.id),
+        assignee_subject: bobMember.subject,
         starts_on: "2026-08-23",
         repeat: "once",
       }),
@@ -1433,7 +1267,7 @@ describe("composed application", () => {
         title: "Piano warmup",
         emoji: "🎹",
         note: "   ",
-        assignee_id: String(bobMember.id),
+        assignee_subject: bobMember.subject,
         starts_on: "2026-08-23",
         repeat: "once",
       }),
@@ -1442,87 +1276,6 @@ describe("composed application", () => {
     assert.equal((await planner.getTask(created.id)).note, null);
     assert.doesNotMatch(await (await bob.request("/")).text(), /data-view-note/);
 
-    const client = new Client({ name: "notes-mcp-test", version: "1.0.0" });
-    const transport = new StreamableHTTPClientTransport(new URL("/mcp", baseUrl));
-    await client.connect(transport);
-    try {
-      const parseToolJson = (result: Awaited<ReturnType<typeof client.callTool>>) => {
-        const block = result.content[0];
-        assert.ok(block && block.type === "text");
-        return JSON.parse(block.text);
-      };
-      const mcpCreated = parseToolJson(
-        await client.callTool({
-          name: "create_task",
-          arguments: {
-            title: "Bring blue folder",
-            assigneeId: bobMember.id,
-            note: "Permission slip is inside front pocket",
-          },
-        }),
-      );
-      assert.equal(mcpCreated.task.note, "Permission slip is inside front pocket");
-
-      const mcpPreserved = parseToolJson(
-        await client.callTool({
-          name: "update_task",
-          arguments: {
-            id: mcpCreated.task.id,
-            title: "Bring blue folder tomorrow",
-          },
-        }),
-      );
-      assert.equal(mcpPreserved.task.note, "Permission slip is inside front pocket");
-
-      const mcpCleared = parseToolJson(
-        await client.callTool({
-          name: "update_task",
-          arguments: {
-            id: mcpCreated.task.id,
-            note: null,
-          },
-        }),
-      );
-      assert.equal(mcpCleared.task.note, null);
-
-      const mcpSticky = parseToolJson(
-        await client.callTool({
-          name: "create_task",
-          arguments: {
-            title: "Monthly haircut",
-            assigneeId: bobMember.id,
-            recurrence: { repeat: "monthly", monthlyMode: "monthday", monthday: 1 },
-            sticky: true,
-          },
-        }),
-      );
-      assert.equal(mcpSticky.task.sticky, true);
-
-      const mcpStickyPreserved = parseToolJson(
-        await client.callTool({
-          name: "update_task",
-          arguments: {
-            id: mcpSticky.task.id,
-            title: "Monthly haircut + trim",
-          },
-        }),
-      );
-      assert.equal(mcpStickyPreserved.task.sticky, true);
-
-      const mcpStickyOff = parseToolJson(
-        await client.callTool({
-          name: "update_task",
-          arguments: {
-            id: mcpSticky.task.id,
-            sticky: false,
-          },
-        }),
-      );
-      assert.equal(mcpStickyOff.task.sticky, false);
-    } finally {
-      await client.close();
-    }
-
     const stickyCreate = await alice.request("/items", {
       method: "POST",
       headers: { "Content-Type": "application/x-www-form-urlencoded" },
@@ -1530,7 +1283,7 @@ describe("composed application", () => {
         _csrf: csrf(newHtml),
         title: "Change air filter",
         emoji: "🌬️",
-        assignee_id: String(bobMember.id),
+        assignee_subject: bobMember.subject,
         starts_on: "2026-08-23",
         repeat: "monthly",
         interval: "1",
@@ -1549,7 +1302,7 @@ describe("composed application", () => {
     assert.match(stickyEditHtml, /name="sticky" value="1" checked/);
   });
 
-  test("serves configured OTM schemes, emoji agent badges, and INIT mutation views on pre-migrated databases", async () => {
+  test("serves configured OTM schemes, emoji agent badges, and monotonic alias allocation on pre-migrated databases", async () => {
     const tempDir = await mkdtemp(join(tmpdir(), "funishments-cutover-"));
     const dbFile = join(tempDir, "migrated.db");
     try {
@@ -1625,44 +1378,253 @@ describe("composed application", () => {
         const aliceMember = await reopenedPlanner.memberBySubject("1001");
         assert.ok(aliceMember);
         const once = { repeat: "once" as const, interval: 1, weekdays: [] };
-        const first = await reopenedPlanner.createItem(aliceMember.id, {
+        const first = await reopenedPlanner.createItem(aliceMember.subject, {
           emoji: "1️⃣",
           title: "First task",
           note: null,
-          assigneeId: aliceMember.id,
+          assigneeSubject: aliceMember.subject,
           startsOn: "2026-08-23",
           recurrence: once,
           sticky: true,
         });
-        const second = await reopenedPlanner.createItem(aliceMember.id, {
+        const second = await reopenedPlanner.createItem(aliceMember.subject, {
           emoji: "2️⃣",
           title: "Second task",
           note: null,
-          assigneeId: aliceMember.id,
+          assigneeSubject: aliceMember.subject,
           startsOn: "2026-08-23",
           recurrence: once,
           sticky: true,
         });
-        assert.equal(first.id, 1);
-        assert.equal(second.id, 2);
-        await reopenedPlanner.deleteItem(aliceMember.id, second.id);
+        assert.equal(first.id, "task-1");
+        assert.equal(second.id, "task-2");
+        await reopenedPlanner.deleteItem(aliceMember.subject, second.id);
 
-        const third = await reopenedPlanner.createItem(aliceMember.id, {
+        const third = await reopenedPlanner.createItem(aliceMember.subject, {
           emoji: "3️⃣",
           title: "Third task after delete",
           note: null,
-          assigneeId: aliceMember.id,
+          assigneeSubject: aliceMember.subject,
           startsOn: "2026-08-23",
           recurrence: once,
           sticky: true,
         });
-        assert.equal(third.id, 3);
+        assert.equal(third.id, "task-3");
       } finally {
         composed.sessionStore.stop();
         await close(customServer);
         await reopenedDb.close();
       }
     } finally {
+      await rm(tempDir, { recursive: true, force: true });
+    }
+  });
+
+  test("integrates end-to-end with a real plurnk-service daemon: SCIM actors, bilateral #review wakeups, workspace:/// entries, and v1 SQLite cutover", async () => {
+    const plurnkDaemon = await startTestPlurnkDaemon({ timeZone: "UTC" });
+    const tempDir = await mkdtemp(join(tmpdir(), "funishments-real-plurnk-"));
+    const legacyDbFile = join(tempDir, "legacy.db");
+
+    try {
+      // 1. Seed a genuine v1 SQLite database before opening v2 SqlRite + real Plurnk daemon!
+      {
+        const rawV1 = new DatabaseSync(legacyDbFile);
+        const v1Schema = (await readFile(resolve("migrations/001-initial.sql"), "utf8")).replace(
+          /^--.*$/gmu,
+          "",
+        );
+        const v1Seed = await readFile(resolve("test/fixtures/seed-v1.sql"), "utf8");
+        rawV1.exec(v1Schema);
+        rawV1.exec(v1Seed);
+        rawV1.close();
+      }
+
+      const liveDb = await SqlRite.open({
+        path: legacyDbFile,
+        dir: ["migrations", "src"],
+        enableForeignKeyConstraints: true,
+      });
+      const plurnkClient = createPlurnkClient({ baseUrl: plurnkDaemon.url });
+      // Also verify cwd-only workspace targeting (FUNISHMENTS_PLURNK_WORKSPACE omitted, matching systemd production).
+      const plurnkWorkspace = new AcpPlurnkWorkspace({
+        client: plurnkClient,
+        cwd: plurnkDaemon.stateRoot,
+        timeZone: "UTC",
+      });
+      const liveConfig = Config.from({
+        NODE_ENV: "test",
+        FUNISHMENTS_PORT: "3006",
+        FUNISHMENTS_BASE_URL: "http://127.0.0.1:3006",
+        FUNISHMENTS_DB_PATH: legacyDbFile,
+        FUNISHMENTS_SESSION_SECRET: SESSION_SECRET,
+        FUNISHMENTS_TEST_AUTH: "1",
+        FUNISHMENTS_PLURNK_URL: plurnkDaemon.url,
+        FUNISHMENTS_PLURNK_CWD: plurnkDaemon.stateRoot,
+        FUNISHMENTS_PLURNK_SESSION: "assistant",
+        FUNISHMENTS_ROSTER_SUBJECTS: "1001,1002",
+      });
+      const livePlanner = new Planner({
+        db: liveDb,
+        plurnk: plurnkWorkspace,
+        agentProfile: liveConfig.agent,
+        agentSessionName: "assistant",
+        timeZone: "UTC",
+      });
+      await livePlanner.synchronizeRoster(liveConfig.rosterSubjects);
+
+      const liveChat = new PlurnkChatGateway({
+        client: plurnkClient,
+        baseUrl: plurnkDaemon.url,
+        cwd: plurnkDaemon.stateRoot,
+        session: "assistant",
+      });
+      // Ensure `assistant` session in the `cwd` workspace is open before triggering #review wakeups.
+      const boundSessionId = await liveChat.actorSession.open();
+
+      const composed = createApp({
+        asset: (path) => `/${path}`,
+        chatGateway: liveChat,
+        chatMediaDir,
+        config: liveConfig,
+        db: liveDb,
+        identityProvider: null,
+        planner: livePlanner,
+        skillsDir: extraSkillsDir,
+      });
+      const liveServer = createServer(composed.app);
+      const liveUrl = await listen(liveServer);
+
+      try {
+        // Verify legacy v1 members + reward payout + Play deck imported into real Plurnk daemon!
+        const scimActors = await plurnkWorkspace.listActors();
+        assert.deepEqual(
+          scimActors.map((a) => a.id),
+          ["1001", "1002"],
+        );
+        const migratedTask = await livePlanner.getTask("task-7");
+        assert.equal(migratedTask.title, "Pay Kid Legacy 50 points for Legacy Quest");
+        assert.equal(migratedTask.rewardRecipientSubject, "1002");
+        assert.equal(migratedTask.rewardAmount, 50);
+        assert.equal(migratedTask.hasPlay, true);
+
+        const alice = new Browser(liveUrl);
+        const bob = new Browser(liveUrl);
+        assert.equal((await alice.request("/__test__/signin/1001")).status, 303);
+        assert.equal((await bob.request("/__test__/signin/1002")).status, 303);
+
+        // Verify partial SCIM patch preserves custom extensions across OAuth login refreshes.
+        await plurnkWorkspace.patchActor({
+          id: "1001",
+          "urn:funishments:scim": { householdRole: "steward" },
+        });
+        await livePlanner.enrollMember({
+          subject: "1001",
+          username: "parent_legacy",
+          displayName: "Parent Refreshed",
+          avatarUrl: null,
+        });
+        const patchedParent = (await plurnkWorkspace.listActors()).find((a) => a.id === "1001");
+        assert.equal(patchedParent?.displayName, "Parent Refreshed");
+        assert.deepEqual(patchedParent?.["urn:funishments:scim"], { householdRole: "steward" });
+
+        // Agent creates an obligation on real Plurnk `workspace.schedule` (bare RFC 5545 DTSTART).
+        const agentChore = await livePlanner.createTask({
+          alias: "clean-workbench",
+          title: "Clean workbench",
+          assigneeSubject: "1002",
+          emoji: "🧹",
+        });
+        assert.equal(agentChore.assigner.uri, "session://assistant");
+        const rawCleanSchedule = (await plurnkWorkspace.listSchedules()).find(
+          (s) => s.alias === "clean-workbench",
+        );
+        assert.match(
+          String(rawCleanSchedule?.definition.rule ?? ""),
+          /^DTSTART;VALUE=DATE:\d{8}$/u,
+        );
+        assert.match(
+          rawCleanSchedule?.detail?.text ?? "",
+          /^once on \d{4}-\d{2}-\d{2}(?:; no future occurrences)?$/u,
+        );
+
+        const bobHome = await (await bob.request("/")).text();
+        assert.match(bobHome, /Clean workbench/);
+
+        // Bob taps Submit (✋): real Plurnk Scheduler natively wakes `session://assistant` with `kind: "event"`!
+        const submitRes = await bob.request(`/items/${agentChore.id}/submit`, {
+          method: "POST",
+          headers: { "Content-Type": "application/x-www-form-urlencoded" },
+          body: formBody({ _csrf: csrf(bobHome) }),
+        });
+        assert.equal(submitRes.status, 303);
+
+        for (let attempt = 0; attempt < 40; attempt += 1) {
+          if (plurnkDaemon.llmTurns.some((turn) => turn.kind === "event")) break;
+          await new Promise((r) => setTimeout(r, 50));
+        }
+        const eventTurns = plurnkDaemon.llmTurns.filter((turn) => turn.kind === "event");
+        assert.equal(
+          eventTurns.length,
+          1,
+          "Plurnk schedule #review natively wakes session://assistant once without duplicate chat prompt",
+        );
+        assert.match(eventTurns[0]?.text ?? "", /submittedBy: acp:\/\/1002/);
+
+        const bobMember = await livePlanner.member("1002");
+        for (let attempt = 0; attempt < 40; attempt += 1) {
+          const h = await liveChat.history(bobMember);
+          if (h.messages.length > 0) break;
+          await new Promise((r) => setTimeout(r, 50));
+        }
+        const bobHistory = await liveChat.history(bobMember);
+        assert.equal(
+          bobHistory.messages.filter((m) => m.sender === "member").length,
+          0,
+          "Native #review event wakeup never injects a synthetic member chat bubble",
+        );
+        assert.equal(
+          bobHistory.messages.filter((m) => m.sender === "avatar").length,
+          1,
+          "Coach done() response to #review routes back to the causal actor thread",
+        );
+
+        // Agent settles directly in Plurnk schedule (`status: "done"`), reconciling verifiedToday + streak!
+        await plurnkWorkspace.setScheduleStatus("clean-workbench", "done");
+        const bobAfterAgentDone = await (await bob.request("/")).text();
+        assert.match(
+          bobAfterAgentDone,
+          /data-item-id="clean-workbench"[^>]*data-status="assigned-verified"/,
+        );
+
+        // Native Plurnk `workspace:///` entry served via authenticated `/chat/entries` proxy!
+        await plurnkClient.writeEntry({
+          sessionId: boundSessionId,
+          target: "workspace:///charts/progress.svg",
+          contentType: "image/svg+xml",
+          body: '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 4 4"><rect width="4" height="4"/></svg>',
+        });
+
+        const unauthedEntry = await fetch(
+          new URL("/chat/entries?target=workspace%3A%2F%2F%2Fcharts%2Fprogress.svg", liveUrl),
+          { headers: { Accept: "application/json" } },
+        );
+        assert.equal(unauthedEntry.status, 401);
+
+        const authedEntry = await bob.request(
+          "/chat/entries?target=workspace%3A%2F%2F%2Fcharts%2Fprogress.svg",
+        );
+        assert.equal(authedEntry.status, 200);
+        assert.match(authedEntry.headers.get("content-type") ?? "", /^image\/svg\+xml/);
+        assert.match(await authedEntry.text(), /<rect width="4" height="4"\/>/);
+      } finally {
+        composed.sessionStore.stop();
+        await close(liveServer);
+        liveChat.close();
+        plurnkClient.close();
+        await liveDb.close();
+      }
+    } finally {
+      await plurnkDaemon.stop();
       await rm(tempDir, { recursive: true, force: true });
     }
   });
