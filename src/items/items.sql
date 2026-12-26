@@ -291,6 +291,26 @@ VALUES (
 DELETE FROM reward_payouts
 WHERE task_alias = $taskAlias;
 
+-- PREP: listUnsettledRewardPayoutAliases
+SELECT payout.task_alias
+FROM reward_payouts AS payout
+WHERE NOT EXISTS (
+  SELECT 1
+  FROM task_completions AS completion
+  WHERE completion.task_alias = payout.task_alias
+    AND completion.occurs_on >= payout.starts_on
+);
+
+-- PREP: deleteUnsettledRewardPayout
+DELETE FROM reward_payouts
+WHERE task_alias = $taskAlias
+  AND NOT EXISTS (
+    SELECT 1
+    FROM task_completions AS completion
+    WHERE completion.task_alias = reward_payouts.task_alias
+      AND completion.occurs_on >= reward_payouts.starts_on
+  );
+
 -- PREP: getRewardPayout
 SELECT
   task_alias,

@@ -98,7 +98,11 @@ than maintaining shadow roster or task tables:
   persistent one-time (`repeat: "once"`) obligations. SQLite triggers atomically
   enforce `FUNISHMENTS_REWARD_DAILY_CAP` on `todayDate` and
   `FUNISHMENTS_REWARD_TOMORROW_CAP` on `todayDate + 1` (refusing pre-banking two
-  or more days ahead with `REWARD_CAP_EXCEEDED`).
+  or more days ahead with `REWARD_CAP_EXCEEDED`). Removing an unsettled payout
+  schedule from `workspace.schedule` reconciles and releases its pending
+  `reward_payouts` reservation, whereas settled payouts
+  (`lastCompletedOn !== null`) remain durably recorded in `reward_payouts` after
+  schedule retirement.
 - Optional Magic Markdown Play decks (`task_play_artifacts`) are authored and
   updated over `/mcp` (`skill://play/SKILL.md`, `set_play_deck`) and rendered at
   `/play/:alias`:

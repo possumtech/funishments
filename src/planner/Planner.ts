@@ -1953,6 +1953,18 @@ export default class Planner {
       }
     }
 
+    if (onlyAlias === undefined) {
+      const liveScheduleAliases = new Set(schedules.map((entry) => entry.alias));
+      const unsettledPayouts = await this.#db.listUnsettledRewardPayoutAliases.all<{
+        task_alias: string;
+      }>();
+      for (const row of unsettledPayouts) {
+        if (!liveScheduleAliases.has(row.task_alias)) {
+          await this.#db.deleteUnsettledRewardPayout.run({ taskAlias: row.task_alias });
+        }
+      }
+    }
+
     candidates.sort(
       (a, b) => a.createdAtOrder.localeCompare(b.createdAtOrder) || a.alias.localeCompare(b.alias),
     );
@@ -2152,6 +2164,7 @@ export default class Planner {
       );
     }
 
+    await this.#reconcileScheduleCompletions(todayDate);
     const rows = await this.#db.listRewardPayouts.all<RewardPayoutRow>({
       recipientSubject: recipient.subject,
       occursOn: todayDate,
