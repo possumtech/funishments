@@ -25,8 +25,7 @@ import Recurrence, {
   type Repeat,
 } from "../recurrence/Recurrence.ts";
 
-export const DEFAULT_DAILY_REWARD_CAP = 300;
-export const DEFAULT_TOMORROW_REWARD_CAP = 150;
+export const MAX_REWARD_AMOUNT = 100_000;
 
 export interface IdentityProfile {
   subject: string;
@@ -179,24 +178,25 @@ export interface RewardPayoutSummary {
   lastCompletedOn: string | null;
 }
 
-export interface RecipientRewardDaySummary {
-  date: string;
-  cap: number;
+export interface RecipientRewardWindowSummary {
   awarded: number;
-  remaining: number;
   settled: number;
   pending: number;
   payouts: RewardPayoutSummary[];
 }
 
+export interface RecipientRewardDaySummary extends RecipientRewardWindowSummary {
+  date: string;
+}
+
 export interface RecipientRewardLedger {
   recipient: Member;
   today: RecipientRewardDaySummary;
-  tomorrowPrebank: RecipientRewardDaySummary;
-  furtherAheadAmount: number;
-  furtherAheadPayouts: RewardPayoutSummary[];
+  tomorrow: RecipientRewardDaySummary;
+  upcoming: RecipientRewardWindowSummary;
   unsettledTotal: number;
   unsettledPayouts: RewardPayoutSummary[];
+  recent14dSettledTotal: number;
   recentlySettledPayouts: RewardPayoutSummary[];
 }
 
@@ -204,12 +204,11 @@ export interface RewardLedgerSnapshot {
   todayDate: string;
   tomorrowDate: string;
   unit: string;
-  dailyCap: number;
-  tomorrowPrebankCap: number;
   recipients: RecipientRewardLedger[];
 }
 
 export interface IssueRewardInput {
+  alias?: string;
   recipientSubject: string;
   payerSubject: string;
   amount: number;
@@ -512,11 +511,7 @@ function playCardStateFromRow(row: PlayCardStateRow): PlayCardStateRecord {
   };
 }
 
-function summarizeRewardDay(
-  date: string,
-  cap: number,
-  payouts: RewardPayoutSummary[],
-): RecipientRewardDaySummary {
+function summarizeRewardWindow(payouts: RewardPayoutSummary[]): RecipientRewardWindowSummary {
   let awarded = 0;
   let settled = 0;
   let pending = 0;
@@ -529,13 +524,20 @@ function summarizeRewardDay(
     }
   }
   return {
-    date,
-    cap,
     awarded,
-    remaining: Math.max(0, cap - awarded),
     settled,
     pending,
     payouts,
+  };
+}
+
+function summarizeRewardDay(
+  date: string,
+  payouts: RewardPayoutSummary[],
+): RecipientRewardDaySummary {
+  return {
+    date,
+    ...summarizeRewardWindow(payouts),
   };
 }
 
@@ -750,8 +752,6 @@ export default class Planner {
     randomEmoji = chooseRandomEmoji,
     rewards = {
       unit: "points",
-      dailyCap: DEFAULT_DAILY_REWARD_CAP,
-      tomorrowCap: DEFAULT_TOMORROW_REWARD_CAP,
     },
     timeZone = DEFAULT_TIME_ZONE,
   }: {
@@ -1034,36 +1034,26 @@ export default class Planner {
       }
       const todayPayouts = allPayouts.filter((payout) => payout.startsOn === todayDate);
       const tomorrowPayouts = allPayouts.filter((payout) => payout.startsOn === tomorrowDate);
-      const furtherAheadPayouts = allPayouts.filter((payout) => payout.startsOn > tomorrowDate);
-      const furtherAheadAmount = furtherAheadPayouts.reduce((sum, p) => sum + p.amount, 0);
+      const upcomingPayouts = allPayouts.filter((payout) => payout.startsOn > tomorrowDate);
       const unsettledPayouts = allPayouts.filter((payout) => !payout.settled);
       const unsettledTotal = unsettledPayouts.reduce((sum, p) => sum + p.amount, 0);
-      const recentlySettledPayouts = allPayouts
-        .filter(
-          (payout) =>
-            payout.settled &&
-            payout.lastCompletedOn !== null &&
-            payout.lastCompletedOn >= recentCutoff,
-        )
-        .slice(0, 20);
-
-      const tomorrowSummary = summarizeRewardDay(
-        tomorrowDate,
-        this.#rewards.tomorrowCap,
-        tomorrowPayouts,
+      const allRecentSettled = allPayouts.filter(
+        (payout) =>
+          payout.settled &&
+          payout.lastCompletedOn !== null &&
+          payout.lastCompletedOn >= recentCutoff,
       );
-      if (furtherAheadAmount > 0) {
-        tomorrowSummary.remaining = 0;
-      }
+      const recent14dSettledTotal = allRecentSettled.reduce((sum, p) => sum + p.amount, 0);
+      const recentlySettledPayouts = allRecentSettled.slice(0, 20);
 
       recipients.push({
         recipient: candidate,
-        today: summarizeRewardDay(todayDate, this.#rewards.dailyCap, todayPayouts),
-        tomorrowPrebank: tomorrowSummary,
-        furtherAheadAmount,
-        furtherAheadPayouts,
+        today: summarizeRewardDay(todayDate, todayPayouts),
+        tomorrow: summarizeRewardDay(tomorrowDate, tomorrowPayouts),
+        upcoming: summarizeRewardWindow(upcomingPayouts),
         unsettledTotal,
         unsettledPayouts,
+        recent14dSettledTotal,
         recentlySettledPayouts,
       });
     }
@@ -1072,8 +1062,6 @@ export default class Planner {
       todayDate,
       tomorrowDate,
       unit: this.#rewards.unit,
-      dailyCap: this.#rewards.dailyCap,
-      tomorrowPrebankCap: this.#rewards.tomorrowCap,
       recipients,
     };
   }
@@ -1081,65 +1069,81 @@ export default class Planner {
   async issueReward(input: IssueRewardInput): Promise<{
     task: Task;
     scheduledOn: string;
-    prebanked: boolean;
+    scheduledAhead: boolean;
     ledger: RecipientRewardLedger;
   }> {
     const recipient = await this.#assertAssignableMember(input.recipientSubject);
     const payer = await this.#assertAssignableMember(input.payerSubject);
-    const { unit, dailyCap, tomorrowCap } = this.#rewards;
+    const { unit } = this.#rewards;
     if (
       !Number.isSafeInteger(input.amount) ||
       input.amount < 1 ||
-      dailyCap < 1 ||
-      input.amount > dailyCap
+      input.amount > MAX_REWARD_AMOUNT
     ) {
-      throw new InputError(`amount must be an integer between 1 and ${Math.max(1, dailyCap)}.`);
+      throw new InputError(`amount must be an integer between 1 and ${MAX_REWARD_AMOUNT}.`);
     }
 
-    const snapshot = await this.getRewardLedger(recipient.subject);
-    const current = snapshot.recipients[0];
-    if (!current) {
-      throw new NotFoundError("Reward ledger recipient was not found.");
-    }
+    const todayDate = this.todayDate;
+    const defaultPrefix = `Pay ${recipient.displayName} ${input.amount} ${unit}`;
+    const formatPayoutTitle = (rawReason: string): string => {
+      const trimmed = rawReason.trim();
+      if (trimmed.length === 0) return defaultPrefix;
+      return trimmed.toLowerCase().startsWith("pay ") ? trimmed : `${defaultPrefix} for ${trimmed}`;
+    };
 
+    let task: Task;
     let scheduledOn: string;
-    if (input.startsOn !== undefined) {
-      scheduledOn = Recurrence.assertDate(input.startsOn);
-    } else if (current.today.remaining >= input.amount) {
-      scheduledOn = snapshot.todayDate;
-    } else if (current.tomorrowPrebank.remaining >= input.amount) {
-      scheduledOn = snapshot.tomorrowDate;
+    if (input.alias !== undefined && input.alias.trim().length > 0) {
+      const targetAlias = input.alias.trim();
+      const existing = await this.getTask(targetAlias, { admin: true });
+      if (existing.lastCompletedOn !== null) {
+        throw new InputError(
+          "Settled reward payouts cannot be amended; issue a new payout instead.",
+        );
+      }
+      scheduledOn =
+        input.startsOn !== undefined ? Recurrence.assertDate(input.startsOn) : existing.startsOn;
+      let fullTitle: string;
+      if (input.title !== undefined) {
+        fullTitle = formatPayoutTitle(input.title);
+      } else {
+        const suffixMatch = /^pay\s+.+?\s+for\s+(.+)$/iu.exec(existing.title);
+        fullTitle = suffixMatch?.[1] ? `${defaultPrefix} for ${suffixMatch[1]}` : defaultPrefix;
+      }
+      task = await this.updateTask(
+        targetAlias,
+        {
+          title: fullTitle.slice(0, 120),
+          assigneeSubject: payer.subject,
+          ...(input.emoji !== undefined ? { emoji: input.emoji } : {}),
+          ...(input.note !== undefined ? { note: input.note } : {}),
+          startsOn: scheduledOn,
+          recurrence: { repeat: "once" },
+          rewardRecipientSubject: recipient.subject,
+          rewardAmount: input.amount,
+        },
+        { admin: true },
+      );
     } else {
-      throw new InputError(
-        `${recipient.displayName}'s ${unit} budget cannot fit ${input.amount} ${unit} right now (today ${snapshot.todayDate}: ${current.today.awarded}/${dailyCap}, tomorrow pre-bank ${snapshot.tomorrowDate}: ${current.tomorrowPrebank.awarded}/${tomorrowCap}${current.furtherAheadAmount > 0 ? `, plus ${current.furtherAheadAmount} ${unit} already pre-banked further ahead` : ""}).`,
+      scheduledOn =
+        input.startsOn !== undefined ? Recurrence.assertDate(input.startsOn) : todayDate;
+      const fullTitle = formatPayoutTitle(input.title ?? "");
+      const alias = await this.#allocateAlias("reward");
+      task = await this.createTask(
+        {
+          alias,
+          title: fullTitle.slice(0, 120),
+          assigneeSubject: payer.subject,
+          emoji: input.emoji ?? "💰",
+          note: input.note ?? null,
+          startsOn: scheduledOn,
+          recurrence: { repeat: "once" },
+          rewardRecipientSubject: recipient.subject,
+          rewardAmount: input.amount,
+        },
+        { admin: true, assignerSubject: payer.subject },
       );
     }
-
-    const prebanked = scheduledOn > snapshot.todayDate;
-    const rawReason = input.title?.trim() ?? "";
-    const defaultPrefix = `Pay ${recipient.displayName} ${input.amount} ${unit}${prebanked ? " (Pre-Banked)" : ""}`;
-    const fullTitle =
-      rawReason.length === 0
-        ? defaultPrefix
-        : rawReason.toLowerCase().startsWith("pay ")
-          ? rawReason
-          : `${defaultPrefix} for ${rawReason}`;
-
-    const alias = await this.#allocateAlias("reward");
-    const task = await this.createTask(
-      {
-        alias,
-        title: fullTitle.slice(0, 120),
-        assigneeSubject: payer.subject,
-        emoji: input.emoji ?? "💰",
-        note: input.note ?? null,
-        startsOn: scheduledOn,
-        recurrence: { repeat: "once" },
-        rewardRecipientSubject: recipient.subject,
-        rewardAmount: input.amount,
-      },
-      { admin: true, assignerSubject: payer.subject },
-    );
 
     const updatedSnapshot = await this.getRewardLedger(recipient.subject);
     const updatedLedger = updatedSnapshot.recipients[0];
@@ -1149,7 +1153,7 @@ export default class Planner {
     return {
       task,
       scheduledOn,
-      prebanked,
+      scheduledAhead: scheduledOn > todayDate,
       ledger: updatedLedger,
     };
   }
@@ -1530,36 +1534,23 @@ export default class Planner {
       alias = await this.#allocateAlias("task");
     }
 
-    const { rewardRecipientSubject, rewardAmount, rewardCap } = await this.#validateRewardFields({
+    const { rewardRecipientSubject, rewardAmount } = await this.#validateRewardFields({
       rewardRecipientSubject: input.rewardRecipientSubject ?? null,
       rewardAmount: input.rewardAmount ?? null,
       recurrence,
-      startsOn,
-      excludingAlias: null,
     });
 
     if (rewardRecipientSubject !== null && rewardAmount !== null) {
-      try {
-        await this.#db.upsertRewardPayoutAtomic.run({
-          taskAlias: alias,
-          emoji,
-          title,
-          note,
-          startsOn,
-          payerSubject: assignee.subject,
-          recipientSubject: rewardRecipientSubject,
-          amount: rewardAmount,
-          rewardCap,
-        });
-      } catch (error) {
-        if (error instanceof Error && error.message.includes("REWARD_CAP_EXCEEDED")) {
-          throw new InputError(
-            `Reward exceeds the configured ${this.#rewards.unit} cap for ${startsOn}.`,
-            { cause: error },
-          );
-        }
-        throw error;
-      }
+      await this.#db.upsertRewardPayout.run({
+        taskAlias: alias,
+        emoji,
+        title,
+        note,
+        startsOn,
+        payerSubject: assignee.subject,
+        recipientSubject: rewardRecipientSubject,
+        amount: rewardAmount,
+      });
     }
 
     const encoded = Recurrence.toPlurnkSchedule({ startsOn, rrule }, sticky, this.#timeZone);
@@ -1639,43 +1630,24 @@ export default class Planner {
         : existing.rewardRecipientSubject;
     const nextRewardAmount =
       patch.rewardAmount !== undefined ? patch.rewardAmount : existing.rewardAmount;
-    const skipCapCheck =
-      (nextRewardRecipient ? normalizePrincipalSubject(nextRewardRecipient) : null) ===
-        existing.rewardRecipientSubject &&
-      nextRewardAmount === existing.rewardAmount &&
-      startsOn === existing.startsOn;
 
-    const { rewardRecipientSubject, rewardAmount, rewardCap } = await this.#validateRewardFields({
+    const { rewardRecipientSubject, rewardAmount } = await this.#validateRewardFields({
       rewardRecipientSubject: nextRewardRecipient ?? null,
       rewardAmount: nextRewardAmount ?? null,
       recurrence,
-      startsOn,
-      excludingAlias: alias,
-      skipCapCheck,
     });
 
     if (rewardRecipientSubject !== null && rewardAmount !== null) {
-      try {
-        await this.#db.upsertRewardPayoutAtomic.run({
-          taskAlias: alias,
-          emoji,
-          title,
-          note,
-          startsOn,
-          payerSubject: assignee.subject,
-          recipientSubject: rewardRecipientSubject,
-          amount: rewardAmount,
-          rewardCap,
-        });
-      } catch (error) {
-        if (error instanceof Error && error.message.includes("REWARD_CAP_EXCEEDED")) {
-          throw new InputError(
-            `Reward exceeds the configured ${this.#rewards.unit} cap for ${startsOn}.`,
-            { cause: error },
-          );
-        }
-        throw error;
-      }
+      await this.#db.upsertRewardPayout.run({
+        taskAlias: alias,
+        emoji,
+        title,
+        note,
+        startsOn,
+        payerSubject: assignee.subject,
+        recipientSubject: rewardRecipientSubject,
+        amount: rewardAmount,
+      });
     } else if (existing.rewardRecipientSubject !== null) {
       await this.#db.deleteRewardPayout.run({ taskAlias: alias });
     }
@@ -1954,13 +1926,60 @@ export default class Planner {
     }
 
     if (onlyAlias === undefined) {
-      const liveScheduleAliases = new Set(schedules.map((entry) => entry.alias));
-      const unsettledPayouts = await this.#db.listUnsettledRewardPayoutAliases.all<{
-        task_alias: string;
-      }>();
-      for (const row of unsettledPayouts) {
-        if (!liveScheduleAliases.has(row.task_alias)) {
-          await this.#db.deleteUnsettledRewardPayout.run({ taskAlias: row.task_alias });
+      const [existingPayouts, unsettledRows] = await Promise.all([
+        this.#db.listAllRewardPayouts.all<{
+          task_alias: string;
+          emoji: string;
+          title: string;
+          note: string | null;
+          starts_on: string;
+          payer_subject: string;
+          recipient_subject: string;
+          amount: number;
+        }>(),
+        this.#db.listUnsettledRewardPayoutAliases.all<{ task_alias: string }>(),
+      ]);
+      const existingByAlias = new Map(existingPayouts.map((row) => [row.task_alias, row]));
+      const unsettledAliases = new Set(unsettledRows.map((row) => row.task_alias));
+      const liveRewardAliases = new Set<string>();
+
+      for (const candidate of candidates) {
+        if (
+          candidate.rrule === null &&
+          candidate.rewardRecipientSubject !== null &&
+          candidate.rewardAmount !== null &&
+          candidate.rewardAmount >= 1 &&
+          candidate.rewardAmount <= MAX_REWARD_AMOUNT
+        ) {
+          liveRewardAliases.add(candidate.alias);
+          const prev = existingByAlias.get(candidate.alias);
+          const changed =
+            prev === undefined ||
+            prev.emoji !== candidate.emoji ||
+            prev.title !== candidate.title ||
+            prev.note !== candidate.note ||
+            prev.starts_on !== candidate.startsOn ||
+            prev.payer_subject !== candidate.assignee.subject ||
+            prev.recipient_subject !== candidate.rewardRecipientSubject ||
+            prev.amount !== candidate.rewardAmount;
+          if (changed && (prev === undefined || unsettledAliases.has(candidate.alias))) {
+            await this.#db.upsertRewardPayout.run({
+              taskAlias: candidate.alias,
+              emoji: candidate.emoji,
+              title: candidate.title,
+              note: candidate.note,
+              startsOn: candidate.startsOn,
+              payerSubject: candidate.assignee.subject,
+              recipientSubject: candidate.rewardRecipientSubject,
+              amount: candidate.rewardAmount,
+            });
+          }
+        }
+      }
+
+      for (const unsettledAlias of unsettledAliases) {
+        if (!liveRewardAliases.has(unsettledAlias)) {
+          await this.#db.deleteUnsettledRewardPayout.run({ taskAlias: unsettledAlias });
         }
       }
     }
@@ -2112,93 +2131,34 @@ export default class Planner {
     rewardRecipientSubject,
     rewardAmount,
     recurrence,
-    startsOn,
-    excludingAlias,
-    skipCapCheck = false,
   }: {
     rewardRecipientSubject: string | null;
     rewardAmount: number | null;
     recurrence: RecurrenceInput;
-    startsOn: string;
-    excludingAlias: string | null;
-    skipCapCheck?: boolean;
   }): Promise<{
     rewardRecipientSubject: string | null;
     rewardAmount: number | null;
-    rewardCap: number | null;
   }> {
     if (rewardRecipientSubject === null && rewardAmount === null) {
-      return { rewardRecipientSubject: null, rewardAmount: null, rewardCap: null };
+      return { rewardRecipientSubject: null, rewardAmount: null };
     }
     if (rewardRecipientSubject === null || rewardAmount === null) {
       throw new InputError("rewardRecipient and rewardAmount must be provided together.");
     }
     const recipient = await this.#assertAssignableMember(rewardRecipientSubject);
-    const { unit, dailyCap, tomorrowCap } = this.#rewards;
     if (
       !Number.isSafeInteger(rewardAmount) ||
       rewardAmount < 1 ||
-      dailyCap < 1 ||
-      rewardAmount > dailyCap
+      rewardAmount > MAX_REWARD_AMOUNT
     ) {
-      throw new InputError(
-        `rewardAmount must be an integer between 1 and ${Math.max(1, dailyCap)}.`,
-      );
+      throw new InputError(`rewardAmount must be an integer between 1 and ${MAX_REWARD_AMOUNT}.`);
     }
     if (recurrence.repeat !== "once") {
       throw new InputError("Reward payouts must use repeat 'once' (persistent until settled).");
     }
-    if (skipCapCheck) {
-      return {
-        rewardRecipientSubject: recipient.subject,
-        rewardAmount,
-        rewardCap: null,
-      };
-    }
-
-    const todayDate = this.todayDate;
-    const tomorrowDate = Recurrence.addDays(todayDate, 1);
-    if (startsOn > tomorrowDate) {
-      throw new InputError(
-        `Pre-banking is capped to tomorrow (${tomorrowDate}, up to ${tomorrowCap} ${unit}); payouts cannot be scheduled for ${startsOn}.`,
-      );
-    }
-
-    await this.#reconcileScheduleCompletions(todayDate);
-    const rows = await this.#db.listRewardPayouts.all<RewardPayoutRow>({
-      recipientSubject: recipient.subject,
-      occursOn: todayDate,
-    });
-    const otherRows = rows.filter((row) => row.task_alias !== excludingAlias);
-    const sameDayTotal = otherRows
-      .filter((row) => row.starts_on === startsOn)
-      .reduce((sum, row) => sum + row.amount, 0);
-
-    if (startsOn === todayDate) {
-      if (sameDayTotal + rewardAmount > dailyCap) {
-        throw new InputError(
-          `${recipient.displayName} already has ${sameDayTotal}/${dailyCap} ${unit} on ${todayDate}; adding ${rewardAmount} ${unit} exceeds the daily ${dailyCap} ${unit} cap.`,
-        );
-      }
-      return {
-        rewardRecipientSubject: recipient.subject,
-        rewardAmount,
-        rewardCap: dailyCap,
-      };
-    }
-
-    const furtherAheadTotal = otherRows
-      .filter((row) => row.starts_on > tomorrowDate)
-      .reduce((sum, row) => sum + row.amount, 0);
-    if (furtherAheadTotal > 0 || sameDayTotal + rewardAmount > tomorrowCap) {
-      throw new InputError(
-        `${recipient.displayName}'s tomorrow pre-bank cap (${tomorrowCap} ${unit} on ${tomorrowDate}) cannot fit ${rewardAmount} ${unit} (already pre-banked: ${sameDayTotal} on ${tomorrowDate}${furtherAheadTotal > 0 ? ` plus ${furtherAheadTotal} further ahead` : ""}).`,
-      );
-    }
     return {
       rewardRecipientSubject: recipient.subject,
       rewardAmount,
-      rewardCap: tomorrowCap,
     };
   }
 

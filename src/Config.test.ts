@@ -35,8 +35,6 @@ describe("Config", () => {
     assert.deepEqual(config.plurnk.scopes, DEFAULT_PLURNK_SCOPES);
     assert.equal(config.plurnk.roots, DEFAULT_PLURNK_ROOTS);
     assert.equal(config.rewards.unit, "points");
-    assert.equal(config.rewards.dailyCap, 300);
-    assert.equal(config.rewards.tomorrowCap, 150);
   });
 
   test("accepts custom agent, scheme, timeZone, Plurnk, and reward configuration", () => {
@@ -53,8 +51,6 @@ describe("Config", () => {
       FUNISHMENTS_PLURNK_SCOPES: "entries:write, files:read, mcp:funishments, schedule:write",
       FUNISHMENTS_PLURNK_ROOTS: "plurnk, project",
       FUNISHMENTS_REWARD_UNIT: "credits",
-      FUNISHMENTS_REWARD_DAILY_CAP: "500",
-      FUNISHMENTS_REWARD_TOMORROW_CAP: "200",
     });
 
     assert.equal(config.timeZone, "America/New_York");
@@ -74,8 +70,6 @@ describe("Config", () => {
     ]);
     assert.equal(config.plurnk.roots, "project,plurnk");
     assert.equal(config.rewards.unit, "credits");
-    assert.equal(config.rewards.dailyCap, 500);
-    assert.equal(config.rewards.tomorrowCap, 200);
   });
 
   test("forbids test authentication in production", () => {

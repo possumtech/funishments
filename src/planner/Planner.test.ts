@@ -1170,7 +1170,7 @@ describe("Planner", () => {
     );
   });
 
-  test("enforces the daily reward cap, tomorrow pre-bank cap, and targeted single-card Play reopening", async () => {
+  test("tracks factual reward payouts without rigid caps, supports in-place unsettled amendments and Plurnk schedule sync, and supports single-card Play reopening", async () => {
     const first = await planner.issueReward({
       recipientSubject: bob.subject,
       payerSubject: alice.subject,
@@ -1179,102 +1179,108 @@ describe("Planner", () => {
       emoji: "🌱",
     });
     assert.equal(first.scheduledOn, TODAY);
-    assert.equal(first.prebanked, false);
+    assert.equal(first.scheduledAhead, false);
     assert.equal(first.task.assignerSubject, alice.subject);
     assert.equal(first.task.assigneeSubject, alice.subject);
     assert.equal(first.task.rewardRecipientSubject, bob.subject);
     assert.equal(first.task.rewardAmount, 200);
-    assert.equal(first.ledger.today.remaining, 100);
+    assert.equal(first.ledger.today.awarded, 200);
 
-    const second = await planner.issueReward({
+    // Parent-authorized jackpot above old 300/day ceiling lands cleanly in one call on todayDate!
+    const jackpot = await planner.issueReward({
       recipientSubject: `acp://${bob.subject}`,
       payerSubject: `acp://${alice.subject}`,
-      amount: 100,
-      title: "Times Tables Sprint",
+      amount: 1000,
+      title: "Holiday Check-In Bonus",
+      emoji: "🎄",
     });
-    assert.equal(second.scheduledOn, TODAY);
-    assert.equal(second.ledger.today.awarded, 300);
-    assert.equal(second.ledger.today.remaining, 0);
+    assert.equal(jackpot.scheduledOn, TODAY);
+    assert.equal(jackpot.scheduledAhead, false);
+    assert.equal(jackpot.ledger.today.awarded, 1200);
 
-    const prebanked = await planner.issueReward({
+    // Renegotiating an unsettled payout in place via `alias` updates amount, title, and ledger atomically!
+    const amendedJackpot = await planner.issueReward({
+      alias: jackpot.task.id,
       recipientSubject: bob.subject,
       payerSubject: alice.subject,
-      amount: 100,
-      title: "Evening Bonus Activity",
+      amount: 750,
     });
-    assert.equal(prebanked.scheduledOn, "2026-08-24");
-    assert.equal(prebanked.prebanked, true);
-    assert.match(prebanked.task.title, /\(Pre-Banked\)/u);
-    assert.equal(prebanked.ledger.tomorrowPrebank.awarded, 100);
-    assert.equal(prebanked.ledger.tomorrowPrebank.remaining, 50);
+    assert.equal(amendedJackpot.task.id, jackpot.task.id);
+    assert.equal(amendedJackpot.task.title, "Pay Bob 750 points for Holiday Check-In Bonus");
+    assert.equal(amendedJackpot.ledger.today.awarded, 950);
 
-    await assert.rejects(
-      () =>
-        planner.issueReward({
-          recipientSubject: bob.subject,
-          payerSubject: alice.subject,
-          amount: 75,
-          title: "Too much pre-bank",
-        }),
-      InputError,
-    );
-    await assert.rejects(
-      () =>
-        planner.issueReward({
-          recipientSubject: bob.subject,
-          payerSubject: alice.subject,
-          amount: 50,
-          startsOn: "2026-08-25",
-          title: "Two days ahead",
-        }),
-      InputError,
-    );
+    const tomorrowPayout = await planner.issueReward({
+      recipientSubject: bob.subject,
+      payerSubject: alice.subject,
+      amount: 150,
+      startsOn: "2026-08-24",
+      title: "Tomorrow Sprint",
+    });
+    assert.equal(tomorrowPayout.scheduledOn, "2026-08-24");
+    assert.equal(tomorrowPayout.scheduledAhead, true);
+    assert.equal(tomorrowPayout.ledger.tomorrow.awarded, 150);
 
-    // Payer settles directly in Plurnk schedule (`status: "done"`): getRewardLedger reconciles settled=200!
+    const upcomingContract = await planner.issueReward({
+      recipientSubject: bob.subject,
+      payerSubject: alice.subject,
+      amount: 500,
+      startsOn: "2026-08-28",
+      title: "Merit Badge Capstone",
+    });
+    assert.equal(upcomingContract.scheduledOn, "2026-08-28");
+    assert.equal(upcomingContract.scheduledAhead, true);
+    assert.equal(upcomingContract.ledger.upcoming.awarded, 500);
+
+    // Direct Plurnk schedule edit on an unsettled payout syncs back into the SQLite ledger!
+    await plurnk.replaceSchedule(tomorrowPayout.task.id, {
+      rule: "DTSTART;TZID=UTC;VALUE=DATE:20260824",
+      sticky: true,
+      title: "Pay Bob 225 points for Tomorrow Sprint",
+      owner: `acp://${alice.subject}`,
+      assignee: `acp://${alice.subject}`,
+      "funishments:emoji": "💰",
+      "funishments:rewardRecipient": `acp://${bob.subject}`,
+      "funishments:rewardAmount": 225,
+    });
+    const afterDirectScheduleEdit = (await planner.getRewardLedger(bob.subject)).recipients[0];
+    assert.equal(afterDirectScheduleEdit?.tomorrow.awarded, 225);
+
+    // Payer settles `first` directly in Plurnk schedule (`status: "done"`): getRewardLedger reconciles settled=200
+    // and refuses in-place amendments on already-settled payouts!
     await plurnk.setScheduleStatus(first.task.id, "done", alice.subject);
     const ledgerAfterSettle = (await planner.getRewardLedger(bob.subject)).recipients[0];
     assert.equal(ledgerAfterSettle?.today.settled, 200);
-    assert.equal(ledgerAfterSettle?.today.pending, 100);
-    assert.equal(ledgerAfterSettle?.unsettledTotal, 200);
+    assert.equal(ledgerAfterSettle?.today.pending, 750);
+    assert.equal(ledgerAfterSettle?.recent14dSettledTotal, 200);
 
-    // Removing unsettled reward schedules directly in Plurnk releases pending today & tomorrow cap,
-    // while removing a settled reward schedule preserves its settled ledger & cap history!
-    await plurnk.removeSchedule(second.task.id);
-    await plurnk.removeSchedule(prebanked.task.id);
+    await assert.rejects(
+      () =>
+        planner.issueReward({
+          alias: first.task.id,
+          recipientSubject: bob.subject,
+          payerSubject: alice.subject,
+          amount: 250,
+        }),
+      InputError,
+    );
+
+    // Removing unsettled reward schedules directly in Plurnk releases them,
+    // while removing a settled reward schedule preserves its settled ledger record!
+    await plurnk.removeSchedule(jackpot.task.id);
+    await plurnk.removeSchedule(tomorrowPayout.task.id);
+    await plurnk.removeSchedule(upcomingContract.task.id);
     await plurnk.removeSchedule(first.task.id);
 
     const ledgerAfterPlurnkRemoval = (await planner.getRewardLedger(bob.subject)).recipients[0];
     assert.equal(ledgerAfterPlurnkRemoval?.today.awarded, 200);
     assert.equal(ledgerAfterPlurnkRemoval?.today.settled, 200);
     assert.equal(ledgerAfterPlurnkRemoval?.today.pending, 0);
-    assert.equal(ledgerAfterPlurnkRemoval?.today.remaining, 100);
-    assert.equal(ledgerAfterPlurnkRemoval?.tomorrowPrebank.awarded, 0);
-    assert.equal(ledgerAfterPlurnkRemoval?.tomorrowPrebank.remaining, 150);
+    assert.equal(ledgerAfterPlurnkRemoval?.tomorrow.awarded, 0);
+    assert.equal(ledgerAfterPlurnkRemoval?.upcoming.awarded, 0);
     assert.equal(ledgerAfterPlurnkRemoval?.unsettledTotal, 0);
+    assert.equal(ledgerAfterPlurnkRemoval?.recent14dSettledTotal, 200);
     assert.equal(ledgerAfterPlurnkRemoval?.recentlySettledPayouts.length, 1);
     assert.equal(ledgerAfterPlurnkRemoval?.recentlySettledPayouts[0]?.taskAlias, first.task.id);
-
-    // Fresh payouts can now use the released today (100) and tomorrow pre-bank (150) room!
-    const reissuedToday = await planner.issueReward({
-      recipientSubject: bob.subject,
-      payerSubject: alice.subject,
-      amount: 100,
-      title: "Replacement Today Reward",
-    });
-    assert.equal(reissuedToday.scheduledOn, TODAY);
-    assert.equal(reissuedToday.ledger.today.awarded, 300);
-    assert.equal(reissuedToday.ledger.today.remaining, 0);
-
-    const reissuedTomorrow = await planner.issueReward({
-      recipientSubject: bob.subject,
-      payerSubject: alice.subject,
-      amount: 150,
-      title: "Replacement Pre-Bank Reward",
-    });
-    assert.equal(reissuedTomorrow.scheduledOn, "2026-08-24");
-    assert.equal(reissuedTomorrow.prebanked, true);
-    assert.equal(reissuedTomorrow.ledger.tomorrowPrebank.awarded, 150);
-    assert.equal(reissuedTomorrow.ledger.tomorrowPrebank.remaining, 0);
 
     const playDeck = await planner.createTask({
       title: "Botany Synthesis",

@@ -111,8 +111,6 @@ Play decks.
 | `FUNISHMENTS_CHAT_MEDIA_DIR` | No | `<plurnk_cwd>/media` | Directory for `/chat/media/:filename` and `save_chat_media` |
 | `FUNISHMENTS_SKILLS_DIR` | No | — | Optional directory of extra SEP-2640 skills and `/skills/media/:skill/*` assets |
 | `FUNISHMENTS_REWARD_UNIT` | No | `points` | Unit label for the SQLite reward ledger |
-| `FUNISHMENTS_REWARD_DAILY_CAP` | No | `300` | Per-recipient daily reward ceiling (`0`–`100000`) |
-| `FUNISHMENTS_REWARD_TOMORROW_CAP` | No | `150` | Per-recipient next-day pre-bank ceiling (`<= DAILY_CAP`) |
 | `FUNISHMENTS_OPERATOR_NAME` | No | `PossumTech Laboratories, LLC` | Operator entity rendered in `/legal/index.html` |
 | `FUNISHMENTS_CONTACT_EMAIL` | No | `possumtech@pm.me` | Contact address rendered in `/legal/index.html` |
 

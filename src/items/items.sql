@@ -1,67 +1,6 @@
 -- INIT: taskAppMutationSchema
 DROP TRIGGER IF EXISTS upsert_reward_payout_mutation_insert;
 DROP VIEW IF EXISTS upsert_reward_payout_mutation;
-CREATE VIEW upsert_reward_payout_mutation AS
-SELECT
-  NULL AS task_alias,
-  NULL AS emoji,
-  NULL AS title,
-  NULL AS note,
-  NULL AS starts_on,
-  NULL AS payer_subject,
-  NULL AS recipient_subject,
-  NULL AS amount,
-  NULL AS reward_cap;
-
-CREATE TRIGGER upsert_reward_payout_mutation_insert
-INSTEAD OF INSERT ON upsert_reward_payout_mutation
-BEGIN
-  SELECT CASE
-    WHEN NEW.reward_cap IS NOT NULL
-      AND (
-        COALESCE(
-          (
-            SELECT SUM(existing.amount)
-            FROM reward_payouts AS existing
-            WHERE existing.recipient_subject = NEW.recipient_subject
-              AND existing.starts_on = NEW.starts_on
-              AND existing.task_alias <> NEW.task_alias
-          ),
-          0
-        ) + NEW.amount
-      ) > NEW.reward_cap
-    THEN RAISE(ABORT, 'REWARD_CAP_EXCEEDED')
-  END;
-
-  INSERT INTO reward_payouts (
-    task_alias,
-    emoji,
-    title,
-    note,
-    starts_on,
-    payer_subject,
-    recipient_subject,
-    amount
-  )
-  VALUES (
-    NEW.task_alias,
-    NEW.emoji,
-    NEW.title,
-    NEW.note,
-    NEW.starts_on,
-    NEW.payer_subject,
-    NEW.recipient_subject,
-    NEW.amount
-  )
-  ON CONFLICT(task_alias) DO UPDATE SET
-    emoji = excluded.emoji,
-    title = excluded.title,
-    note = excluded.note,
-    starts_on = excluded.starts_on,
-    payer_subject = excluded.payer_subject,
-    recipient_subject = excluded.recipient_subject,
-    amount = excluded.amount;
-END;
 
 DROP TRIGGER IF EXISTS play_attempt_mutation_insert;
 DROP VIEW IF EXISTS play_attempt_mutation;
@@ -263,8 +202,8 @@ ORDER BY rowid ASC;
 DELETE FROM legacy_plurnk_items
 WHERE task_alias = $taskAlias;
 
--- PREP: upsertRewardPayoutAtomic
-INSERT INTO upsert_reward_payout_mutation (
+-- PREP: upsertRewardPayout
+INSERT INTO reward_payouts (
   task_alias,
   emoji,
   title,
@@ -272,8 +211,7 @@ INSERT INTO upsert_reward_payout_mutation (
   starts_on,
   payer_subject,
   recipient_subject,
-  amount,
-  reward_cap
+  amount
 )
 VALUES (
   $taskAlias,
@@ -283,9 +221,28 @@ VALUES (
   $startsOn,
   $payerSubject,
   $recipientSubject,
-  $amount,
-  $rewardCap
-);
+  $amount
+)
+ON CONFLICT(task_alias) DO UPDATE SET
+  emoji = excluded.emoji,
+  title = excluded.title,
+  note = excluded.note,
+  starts_on = excluded.starts_on,
+  payer_subject = excluded.payer_subject,
+  recipient_subject = excluded.recipient_subject,
+  amount = excluded.amount;
+
+-- PREP: listAllRewardPayouts
+SELECT
+  task_alias,
+  emoji,
+  title,
+  note,
+  starts_on,
+  payer_subject,
+  recipient_subject,
+  amount
+FROM reward_payouts;
 
 -- PREP: deleteRewardPayout
 DELETE FROM reward_payouts

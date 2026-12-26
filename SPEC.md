@@ -52,7 +52,7 @@ than maintaining shadow roster or task tables:
   - Stores strictly Funishments-owned relational state: HTTP `sessions` keyed by
     `actor_subject`, historical `task_completions` (auto-reconciled with Plurnk
     `detail.status === "done"` / `doneAt` to compute multi-day `🔥 N` streaks),
-    trigger-enforced `reward_payouts` daily/tomorrow cap rows, Magic Markdown
+    factual `reward_payouts` ledger rows, Magic Markdown
     Play state (`task_play_artifacts`, `task_play_attempts`,
     `task_play_card_states`) keyed by schedule `alias`, monotonic
     `task_alias_counter`, and automatic one-time `001` $\to$ `002` cutover
@@ -95,14 +95,14 @@ than maintaining shadow roster or task tables:
   note is present, and Play decks display any note in the deck header.
 - Optional structured reward payout metadata (`funishments:rewardRecipient`,
   `funishments:rewardAmount`, mirrored in `reward_payouts`) is supported on
-  persistent one-time (`repeat: "once"`) obligations. SQLite triggers atomically
-  enforce `FUNISHMENTS_REWARD_DAILY_CAP` on `todayDate` and
-  `FUNISHMENTS_REWARD_TOMORROW_CAP` on `todayDate + 1` (refusing pre-banking two
-  or more days ahead with `REWARD_CAP_EXCEEDED`). Removing an unsettled payout
-  schedule from `workspace.schedule` reconciles and releases its pending
-  `reward_payouts` reservation, whereas settled payouts
-  (`lastCompletedOn !== null`) remain durably recorded in `reward_payouts` after
-  schedule retirement.
+  persistent one-time (`repeat: "once"`) obligations (`1`–`100,000` units on any
+  `startsOn >= todayDate`, leaving reward mechanics and pacing policy to the
+  coaching workspace rather than hardcoded database caps). Live unsettled payout
+  schedules synchronize bidirectionally with `workspace.schedule` (including
+  amendments via `issue_reward({ alias, ... })` or `plurnk.schedule` and
+  automatic release when an unsettled schedule is removed), whereas settled
+  payouts (`lastCompletedOn !== null`) remain durably recorded in
+  `reward_payouts` after schedule retirement.
 - Optional Magic Markdown Play decks (`task_play_artifacts`) are authored and
   updated over `/mcp` (`skill://play/SKILL.md`, `set_play_deck`) and rendered at
   `/play/:alias`:

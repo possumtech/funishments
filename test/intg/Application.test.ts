@@ -889,38 +889,42 @@ describe("composed application", () => {
           arguments: {
             recipient: "acp://1002",
             payer: "acp://1001",
-            amount: 300,
+            amount: 1000,
             title: "Plant Science Close-Reading Sweep",
           },
         }),
       );
-      assert.equal(issuedToday.prebanked, false);
-      assert.equal(issuedToday.ledger.today.remaining, 0);
+      assert.equal(issuedToday.scheduledAhead, false);
+      assert.equal(issuedToday.ledger.today.awarded, 1000);
 
-      const issuedPrebank = parseToolJson(
+      const amendedToday = parseToolJson(
+        await client.callTool({
+          name: "issue_reward",
+          arguments: {
+            alias: issuedToday.task.id,
+            recipient: "acp://1002",
+            payer: "acp://1001",
+            amount: 300,
+          },
+        }),
+      );
+      assert.equal(amendedToday.task.id, issuedToday.task.id);
+      assert.equal(amendedToday.ledger.today.awarded, 300);
+
+      const issuedTomorrow = parseToolJson(
         await client.callTool({
           name: "issue_reward",
           arguments: {
             recipient: "1002",
             payer: "1001",
             amount: 150,
+            startsOn: "2026-08-24",
             title: "Evening Momentum Bonus",
           },
         }),
       );
-      assert.equal(issuedPrebank.prebanked, true);
-      assert.equal(issuedPrebank.ledger.tomorrowPrebank.remaining, 0);
-
-      const overCapAttempt = await client.callTool({
-        name: "issue_reward",
-        arguments: {
-          recipient: "1002",
-          payer: "1001",
-          amount: 25,
-          title: "Overflow pre-bank",
-        },
-      });
-      assert.equal(overCapAttempt.isError, true);
+      assert.equal(issuedTomorrow.scheduledAhead, true);
+      assert.equal(issuedTomorrow.ledger.tomorrow.awarded, 150);
 
       const ledgerRead = parseToolJson(
         await client.callTool({

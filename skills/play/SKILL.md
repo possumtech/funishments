@@ -8,7 +8,7 @@ description: Author, inspect, and coach interactive Magic Markdown Play decks (`
 Funishments splits coaching responsibilities cleanly with Plurnk:
 
 - **Roster & General Obligations (Plurnk Native)**: Read active family members via `acp://*` SCIM actors (`acp://<subject>`) and manage general chores, recurring obligations, and `#review` approvals (`status: "done"` or `"open"`) directly via `plurnk.schedule`.
-- **Interactive Play & Capped Rewards (Funishments `/mcp`)**: Attach or mint Magic Markdown Play decks with `funishments.set_play_deck`, inspect learner card telemetry with `funishments.get_play_task` / `funishments.list_play_tasks`, reopen individual cards with `funishments.reopen_play_card`, and issue SQLite-capped rewards via `funishments.get_reward_ledger` and `funishments.issue_reward`.
+- **Interactive Play & Factual Reward Ledger (Funishments `/mcp`)**: Attach or mint Magic Markdown Play decks with `funishments.set_play_deck`, inspect learner card telemetry with `funishments.get_play_task` / `funishments.list_play_tasks`, reopen individual cards with `funishments.reopen_play_card`, and manage reward payouts against the factual SQLite ledger via `funishments.get_reward_ledger` and `funishments.issue_reward`.
 
 Cards render sequentially at `/play/<alias>`; solving the final card automatically verifies today's occurrence (`status: "done"`).
 

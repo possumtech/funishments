@@ -76,8 +76,6 @@ export interface MediaConfiguration {
 
 export interface RewardConfiguration {
   readonly unit: string;
-  readonly dailyCap: number;
-  readonly tomorrowCap: number;
 }
 
 export interface LegalConfiguration {
@@ -154,15 +152,6 @@ function parseSubjects(value: string): ReadonlySet<string> {
     );
   }
   return new Set(subjects);
-}
-
-function parseNonNegativeCap(raw: string | null, fallback: number, key: string): number {
-  if (raw === null) return fallback;
-  const parsed = Number(raw);
-  if (!Number.isSafeInteger(parsed) || parsed < 0 || parsed > 100_000) {
-    throw new InputError(`${key} must be an integer between 0 and 100000.`);
-  }
-  return parsed;
 }
 
 function parseScheme(raw: string | null): OtmScheme {
@@ -356,21 +345,6 @@ export default class Config {
     if (rewardUnit.length > 32) {
       throw new InputError("FUNISHMENTS_REWARD_UNIT must be 32 characters or fewer.");
     }
-    const dailyCap = parseNonNegativeCap(
-      optional(environment, "FUNISHMENTS_REWARD_DAILY_CAP"),
-      300,
-      "FUNISHMENTS_REWARD_DAILY_CAP",
-    );
-    const tomorrowCap = parseNonNegativeCap(
-      optional(environment, "FUNISHMENTS_REWARD_TOMORROW_CAP"),
-      150,
-      "FUNISHMENTS_REWARD_TOMORROW_CAP",
-    );
-    if (tomorrowCap > dailyCap) {
-      throw new InputError(
-        "FUNISHMENTS_REWARD_TOMORROW_CAP must not exceed FUNISHMENTS_REWARD_DAILY_CAP.",
-      );
-    }
 
     const operatorName =
       optional(environment, "FUNISHMENTS_OPERATOR_NAME") ?? "PossumTech Laboratories, LLC";
@@ -404,8 +378,6 @@ export default class Config {
       }),
       rewards: Object.freeze({
         unit: rewardUnit,
-        dailyCap,
-        tomorrowCap,
       }),
       legal: Object.freeze({
         operatorName,

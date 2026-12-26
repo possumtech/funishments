@@ -13,6 +13,7 @@ import { z } from "zod";
 import { DEFAULT_CHAT_MEDIA_DIR, saveChatMedia } from "../chat/chatMedia.ts";
 import { AppError, InputError, NotFoundError } from "../errors.ts";
 import type Planner from "../planner/Planner.ts";
+import { MAX_REWARD_AMOUNT } from "../planner/Planner.ts";
 import { SCHEDULE_ALIAS_PATTERN } from "../plurnk/PlurnkWorkspace.ts";
 import type { RecurrenceInput, Weekday } from "../recurrence/Recurrence.ts";
 
@@ -361,8 +362,7 @@ export async function buildFunishmentsMcpServer(
     },
   );
 
-  const { unit, dailyCap, tomorrowCap } = planner.rewardsConfig;
-  const maxRewardSchemaBound = Math.max(1, dailyCap);
+  const { unit } = planner.rewardsConfig;
 
   server.registerTool(
     "set_play_deck",
@@ -587,10 +587,12 @@ export async function buildFunishmentsMcpServer(
   server.registerTool(
     "get_reward_ledger",
     {
-      title: "Get Reward Ledger",
-      description: `Read the SQLite-authoritative ${unit} reward ledger (today's ${dailyCap} ${unit} cap, tomorrow's ${tomorrowCap} ${unit} pre-bank cap, unsettled 1-tap payouts, and recently settled payouts).`,
+      title: "Read Reward Ledger",
+      description: `Read the factual ${unit} reward ledger (today, tomorrow, and upcoming scheduled payouts, unsettled 1-tap payouts, and 14-day settled payout history).`,
       annotations: {
         readOnlyHint: true,
+        destructiveHint: false,
+        idempotentHint: true,
       },
       inputSchema: z.object({
         recipient: z
@@ -607,13 +609,20 @@ export async function buildFunishmentsMcpServer(
   server.registerTool(
     "issue_reward",
     {
-      title: "Issue Reward Payout",
-      description: `Atomically issue a 1-tap persistent ${unit} payout schedule on the disbursing member's Plurnk board while enforcing the ${dailyCap} ${unit}/day cap and ${tomorrowCap} ${unit} tomorrow pre-bank cap in SQLite. Schedules today when room remains, falls back to tomorrow's pre-bank slot when today is full, and returns both the minted task and updated ledger.`,
+      title: "Issue or Amend Reward Payout",
+      description: `Create or amend (via optional \`alias\`) a 1-tap persistent ${unit} payout schedule on the disbursing member's Plurnk board and return both the payout task and updated factual ledger. Defaults \`startsOn\` to \`todayDate\` unless an explicit \`YYYY-MM-DD\` date is supplied.`,
       annotations: {
         readOnlyHint: false,
         destructiveHint: false,
       },
       inputSchema: z.object({
+        alias: z
+          .string()
+          .min(1)
+          .optional()
+          .describe(
+            "Optional existing unsettled payout schedule alias (e.g. 'reward-12') to amend its amount, date, title, or note in place.",
+          ),
         recipient: z
           .string()
           .min(1)
@@ -630,8 +639,8 @@ export async function buildFunishmentsMcpServer(
           .number()
           .int()
           .min(1)
-          .max(maxRewardSchemaBound)
-          .describe(`Reward amount in ${unit} to award (1-${maxRewardSchemaBound}).`),
+          .max(MAX_REWARD_AMOUNT)
+          .describe(`Reward amount in ${unit} to award (1-${MAX_REWARD_AMOUNT}).`),
         title: z
           .string()
           .min(1)
@@ -656,13 +665,14 @@ export async function buildFunishmentsMcpServer(
           .string()
           .optional()
           .describe(
-            "Optional explicit YYYY-MM-DD payout date (omit to auto-schedule today or pre-bank into tomorrow).",
+            "Optional explicit YYYY-MM-DD payout date >= todayDate (defaults to todayDate).",
           ),
       }),
     },
-    async ({ recipient, payer, amount, title, note, emoji, startsOn }) =>
+    async ({ alias, recipient, payer, amount, title, note, emoji, startsOn }) =>
       runTool(async () =>
         planner.issueReward({
+          alias,
           recipientSubject: recipient,
           payerSubject: payer,
           amount,
@@ -730,7 +740,7 @@ export async function buildFunishmentsMcpServer(
     {
       title: "Funishments Play Decks & Reward Ledger Snapshot",
       description:
-        "Current snapshot of active Magic Markdown Play tasks and the SQLite-capped reward ledger.",
+        "Current snapshot of active Magic Markdown Play tasks and the factual SQLite reward ledger.",
       mimeType: "application/json",
     },
     async (uri) => {
