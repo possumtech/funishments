@@ -1,8 +1,23 @@
 import { resolve } from "node:path";
+import { normalizeSessionCapabilityScope } from "@plurnk/plurnk-contracts";
 import { InputError } from "./errors.ts";
 import { validateEmoji } from "./items/Emoji.ts";
 
 export const ROBLOX_REDIRECT_PATH = "/redirect";
+
+export const DEFAULT_PLURNK_SCOPES: readonly string[] = Object.freeze([
+  "entries:write",
+  "files:read",
+  "mcp",
+  "net:read",
+  "schedule:write",
+]);
+
+export const DEFAULT_PLURNK_ROOTS = "project";
+
+const PLURNK_ROOT_ORDER = ["project", "plurnk", "global", "system"] as const;
+const PLURNK_ROOT_SET: ReadonlySet<string> = new Set(PLURNK_ROOT_ORDER);
+const PLURNK_PERSONA_PATTERN = /^[a-z0-9][a-z0-9._-]{0,63}$/u;
 
 export const OTM_SCHEMES = [
   "amber",
@@ -48,6 +63,9 @@ export interface PlurnkConfiguration {
   readonly session: string;
   readonly workspace: string | null;
   readonly token: string | null;
+  readonly persona: string | null;
+  readonly scopes: readonly string[];
+  readonly roots: string;
   readonly configured: boolean;
 }
 
@@ -154,6 +172,56 @@ function parseScheme(raw: string | null): OtmScheme {
     throw new InputError(`FUNISHMENTS_SCHEME must be one of: ${OTM_SCHEMES.join(", ")}.`);
   }
   return normalized as OtmScheme;
+}
+
+function parsePlurnkPersona(raw: string | null): string | null {
+  if (raw === null) return null;
+  if (!PLURNK_PERSONA_PATTERN.test(raw)) {
+    throw new InputError(
+      "FUNISHMENTS_PLURNK_PERSONA must be 1-64 lowercase alphanumeric, '.', '_', or '-' characters.",
+    );
+  }
+  return raw;
+}
+
+function parsePlurnkScopes(raw: string | null): readonly string[] {
+  if (raw === null) return DEFAULT_PLURNK_SCOPES;
+  if (raw.toLowerCase() === "none") return Object.freeze([]);
+  const tokens = raw
+    .split(/[\s,]+/u)
+    .map((token) => token.trim())
+    .filter(Boolean);
+  if (tokens.length === 0) return DEFAULT_PLURNK_SCOPES;
+  const normalized = normalizeSessionCapabilityScope(tokens);
+  if (!normalized.ok) {
+    throw new InputError(
+      `FUNISHMENTS_PLURNK_SCOPES contains invalid capability scope(s): ${normalized.malformedScopes.join(", ")}.`,
+    );
+  }
+  if (normalized.scope === null) {
+    throw new InputError(
+      "FUNISHMENTS_PLURNK_SCOPES must attenuate the coaching session and cannot grant unattenuated 'acp' authority.",
+    );
+  }
+  return Object.freeze([...normalized.scope]);
+}
+
+function parsePlurnkRoots(raw: string | null): string {
+  if (raw === null) return DEFAULT_PLURNK_ROOTS;
+  if (raw.toLowerCase() === "none") return "none";
+  const parts = raw
+    .split(",")
+    .map((part) => part.trim())
+    .filter(Boolean);
+  if (parts.length === 0) return DEFAULT_PLURNK_ROOTS;
+  const unknown = parts.filter((part) => !PLURNK_ROOT_SET.has(part));
+  if (unknown.length > 0) {
+    throw new InputError(
+      `FUNISHMENTS_PLURNK_ROOTS must be 'none' or a comma-separated subset of: ${PLURNK_ROOT_ORDER.join(", ")}.`,
+    );
+  }
+  const selected = new Set(parts);
+  return PLURNK_ROOT_ORDER.filter((root) => selected.has(root)).join(",");
 }
 
 function parseAgent(environment: Record<string, string | undefined>): AgentConfiguration {
@@ -275,6 +343,9 @@ export default class Config {
     const plurnkSession = optional(environment, "FUNISHMENTS_PLURNK_SESSION") ?? agent.username;
     const plurnkWorkspace = optional(environment, "FUNISHMENTS_PLURNK_WORKSPACE");
     const plurnkToken = optional(environment, "FUNISHMENTS_PLURNK_TOKEN");
+    const plurnkPersona = parsePlurnkPersona(optional(environment, "FUNISHMENTS_PLURNK_PERSONA"));
+    const plurnkScopes = parsePlurnkScopes(optional(environment, "FUNISHMENTS_PLURNK_SCOPES"));
+    const plurnkRoots = parsePlurnkRoots(optional(environment, "FUNISHMENTS_PLURNK_ROOTS"));
     const chatMediaDir = resolve(
       optional(environment, "FUNISHMENTS_CHAT_MEDIA_DIR") ?? resolve(plurnkCwd, "media"),
     );
@@ -322,6 +393,9 @@ export default class Config {
         session: plurnkSession,
         workspace: plurnkWorkspace,
         token: plurnkToken,
+        persona: plurnkPersona,
+        scopes: plurnkScopes,
+        roots: plurnkRoots,
         configured: rawPlurnkUrl !== null,
       }),
       media: Object.freeze({

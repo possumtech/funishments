@@ -4,7 +4,7 @@
 
 Funishments is a self-hosted daily accountability, interactive study, and
 coaching application for a closed allowlisted roster, built as an idiomatic
-application over [Plurnk](https://github.com/plurnk/plurnk-service) ACP (`v14.1+`).
+application over [Plurnk](https://github.com/plurnk/plurnk-service) ACP (`v14.4+`).
 It is not a general calendar, multi-tenant SaaS, or role-hierarchy manager.
 Every obligation is scheduled by local calendar date in the configured IANA
 timezone (`FUNISHMENTS_TIME_ZONE`, defaulting to `UTC`), progresses from
@@ -20,8 +20,12 @@ than maintaining shadow roster or task tables:
 - **Roster Directory (`workspace.actors`, RFC 7643 SCIM 2.0 `User`)**:
   - Human members live in Plurnk's workspace actor directory as SCIM 2.0 `User`
     records (`acp://<robloxSubject>`).
-  - On startup and login, Funishments synchronizes `FUNISHMENTS_ROSTER_SUBJECTS`
-    with `workspace.actors` via partial SCIM updates (`client.actors.patch`,
+  - On startup and login, Funishments locks the workspace actor directory to
+    `PLURNK_ACTORS_POLICY = "closed"` (`client.actors.setPolicy("closed")`),
+    isolates workspace configuration roots to `PLURNK_SERVICE_ROOTS = "project"`
+    (configurable via `FUNISHMENTS_PLURNK_ROOTS`, preventing host `~/.agents/`
+    MCP/skill/env bleed), and synchronizes `FUNISHMENTS_ROSTER_SUBJECTS` with
+    `workspace.actors` via partial SCIM updates (`client.actors.patch`,
     `active: true` for allowlisted subjects, `active: false` for removed
     subjects), preserving operator-curated SCIM attributes and URI-namespaced
     extensions without read-before-write round-trips.
@@ -152,6 +156,12 @@ Coaching session wakeups follow two non-overlapping paths:
 In `/chat`, `PlurnkChatGateway` wraps `@plurnk/plurnk-acp/client`'s
 `PlurnkActorSession` (`createActorSession`):
 
+- Opens the coaching session fail-closed with `delegateActor: true`,
+  `visibility: "actor"`, `attenuate: true`, optional `FUNISHMENTS_PLURNK_PERSONA`,
+  and a default least-privilege capability ceiling (`entries:write`,
+  `files:read`, `mcp`, `net:read`, `schedule:write` — granting virtual SQLite
+  `workspace:///` entry authoring and project file reading while forbidding host
+  `exec`, host-disk `files:write`, and control-plane `acp` mutations).
 - Multiplexes all active roster actors over a single ACP connection with
   on-demand per-actor `/messages` cursor pagination, live SSE delta streaming
   (`/chat/stream`), and wake delta recovery.

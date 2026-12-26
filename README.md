@@ -2,7 +2,7 @@
 
 Self-hosted daily accountability, interactive Magic Markdown **Play** decks, and
 per-member **Chat** coaching over Roblox OpenID Connect and
-[Plurnk](https://github.com/plurnk/plurnk-service) ACP (`v14.1+`).
+[Plurnk](https://github.com/plurnk/plurnk-service) ACP (`v14.4+`).
 
 The product and architecture specification is [SPEC.md](./SPEC.md).
 
@@ -41,7 +41,7 @@ general task or roster CRUD: it exposes `set_play_deck`, `get_play_task`,
 - Node.js `>= 26.0.0` (built-in `node:sqlite` + native TypeScript execution)
 - npm `>= 11.1.0`
 - A Roblox OAuth 2.0 application (`openid profile` scopes) for production sign-in
-- A running `plurnk-service` (`>= 14.1.0`) daemon when `FUNISHMENTS_PLURNK_URL`
+- A running `plurnk-service` (`>= 14.4.0`) daemon when `FUNISHMENTS_PLURNK_URL`
   is configured (omit `FUNISHMENTS_PLURNK_URL` in local standalone dev to use
   the in-process `@plurnk/plurnk-schedule` + loopback chat fallback)
 
@@ -105,6 +105,9 @@ Play decks.
 | `FUNISHMENTS_PLURNK_SESSION` | No | `<agent_username>` | Target Plurnk coaching session (`<session>` or `<workspace>#<session>`) |
 | `FUNISHMENTS_PLURNK_CWD` | No | `./agent` | Workspace directory passed when opening Plurnk sessions |
 | `FUNISHMENTS_PLURNK_TOKEN` | No | — | Optional Bearer token when connecting to an OAuth-protected Plurnk daemon |
+| `FUNISHMENTS_PLURNK_PERSONA` | No | — | Optional Plurnk workspace persona (`<plurnk_cwd>/.agents/personas/<name>/PERSONA.md`) bound to the coaching session |
+| `FUNISHMENTS_PLURNK_SCOPES` | No | `entries:write,files:read,mcp,net:read,schedule:write` | Monotonic session capability ceiling (`acp` forbidden; zero host `exec` and zero host-disk `files:write` by default) |
+| `FUNISHMENTS_PLURNK_ROOTS` | No | `project` | Per-workspace `PLURNK_SERVICE_ROOTS` ceiling isolating the app workspace from personal `~/.agents` configuration |
 | `FUNISHMENTS_CHAT_MEDIA_DIR` | No | `<plurnk_cwd>/media` | Directory for `/chat/media/:filename` and `save_chat_media` |
 | `FUNISHMENTS_SKILLS_DIR` | No | — | Optional directory of extra SEP-2640 skills and `/skills/media/:skill/*` assets |
 | `FUNISHMENTS_REWARD_UNIT` | No | `points` | Unit label for the SQLite reward ledger |

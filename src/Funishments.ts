@@ -62,6 +62,8 @@ export default class Funishments {
             client: this.#plurnkClient,
             workspace: target.workspace,
             cwd: this.#config.plurnk.cwd,
+            roots: this.#config.plurnk.roots,
+            persona: this.#config.plurnk.persona,
             timeZone: this.#config.timeZone,
           })
         : undefined;
@@ -93,6 +95,8 @@ export default class Funishments {
             cwd: this.#config.plurnk.cwd,
             session: this.#config.plurnk.session,
             workspace: this.#config.plurnk.workspace,
+            persona: this.#config.plurnk.persona,
+            scopes: this.#config.plurnk.scopes,
           })
         : new LoopbackChatGateway({
             storagePath: inMemory ? null : `${resolve(this.#config.dbPath)}.chat.json`,

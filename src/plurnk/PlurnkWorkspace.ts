@@ -182,21 +182,29 @@ export class AcpPlurnkWorkspace implements PlurnkWorkspace {
   readonly #client: PlurnkAcpClient;
   readonly #workspace: number | string | undefined;
   readonly #cwd: string | undefined;
+  readonly #roots: string;
+  readonly #persona: string | null;
   #readyPromise: Promise<void> | null = null;
 
   constructor({
     client,
     workspace,
     cwd,
+    roots = "project",
+    persona = null,
   }: {
     client: PlurnkAcpClient;
     workspace?: number | string;
     cwd?: string;
+    roots?: string;
+    persona?: string | null;
     timeZone?: string;
   }) {
     this.#client = client;
     this.#workspace = workspace;
     this.#cwd = cwd?.trim() || undefined;
+    this.#roots = roots.trim() || "project";
+    this.#persona = persona?.trim() || null;
   }
 
   get client(): PlurnkAcpClient {
@@ -229,8 +237,15 @@ export class AcpPlurnkWorkspace implements PlurnkWorkspace {
   }
 
   async #initializeWorkspace(): Promise<void> {
+    const target = this.#targetParams();
+    const workspaceConfig: Record<string, string> = {
+      PLURNK_ACTORS_POLICY: "closed",
+      PLURNK_SERVICE_ROOTS: this.#roots,
+      ...(this.#persona ? { PLURNK_PERSONA: this.#persona } : {}),
+    };
+    let created = false;
     try {
-      await this.#client.actors.list(this.#targetParams());
+      await this.#client.actors.list(target);
     } catch (error) {
       const problem = extractProblem(error);
       const isNotFound =
@@ -239,19 +254,44 @@ export class AcpPlurnkWorkspace implements PlurnkWorkspace {
       if (!isNotFound || typeof this.#workspace === "number") {
         mapPlurnkError(error);
       }
-      const createParams: Record<string, unknown> =
+      const createParams =
         typeof this.#workspace === "string"
-          ? { name: this.#workspace }
+          ? { name: this.#workspace, config: workspaceConfig }
           : this.#cwd !== undefined
-            ? { name: basename(this.#cwd) || "default", projectRoot: this.#cwd }
-            : { name: "default" };
+            ? {
+                name: basename(this.#cwd) || "default",
+                projectRoot: this.#cwd,
+                config: workspaceConfig,
+              }
+            : { name: "default", config: workspaceConfig };
       try {
         await this.#client.action("workspace.create", createParams);
+        created = true;
       } catch (createError) {
         const createProblem = extractProblem(createError);
         if (createProblem?.status !== 409) {
           mapPlurnkError(createError);
         }
+      }
+    }
+
+    if (!created) {
+      try {
+        await this.#client.actors.setPolicy("closed", target);
+        await this.#client.action("workspace.config.set", {
+          ...target,
+          key: "PLURNK_SERVICE_ROOTS",
+          value: this.#roots,
+        });
+        if (this.#persona) {
+          await this.#client.action("workspace.config.set", {
+            ...target,
+            key: "PLURNK_PERSONA",
+            value: this.#persona,
+          });
+        }
+      } catch (error) {
+        mapPlurnkError(error);
       }
     }
   }

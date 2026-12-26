@@ -8,6 +8,12 @@ export interface RecordedLlmTurn {
   readonly kind: "send" | "event" | "unknown";
   readonly text: string;
   readonly rawContent: string;
+  readonly rawMessages: ReadonlyArray<{ readonly role?: string; readonly content?: unknown }>;
+}
+
+export interface ScriptedToolCall {
+  readonly name: string;
+  readonly arguments: Record<string, unknown>;
 }
 
 export interface TestPlurnkDaemon {
@@ -15,6 +21,7 @@ export interface TestPlurnkDaemon {
   readonly stateRoot: string;
   readonly daemon: LaunchedDaemon;
   readonly llmTurns: RecordedLlmTurn[];
+  enqueueToolTurn(calls: readonly ScriptedToolCall[]): void;
   stop(): Promise<void>;
 }
 
@@ -35,11 +42,14 @@ function extractTextFromMessageContent(content: unknown): string {
   return "";
 }
 
-function extractLatestTurnInput(rawUserContent: string): RecordedLlmTurn {
+function extractLatestTurnInput(
+  rawUserContent: string,
+  rawMessages: ReadonlyArray<{ readonly role?: string; readonly content?: unknown }>,
+): RecordedLlmTurn {
   const matches = [...rawUserContent.matchAll(LOG_BLOCK_PATTERN)];
   const latest = matches.at(-1);
   if (!latest) {
-    return { kind: "unknown", text: "", rawContent: rawUserContent };
+    return { kind: "unknown", text: "", rawContent: rawUserContent, rawMessages };
   }
   const rawBody = latest[2] ?? "";
   const lines = rawBody.split("\n");
@@ -62,7 +72,7 @@ function extractLatestTurnInput(rawUserContent: string): RecordedLlmTurn {
   }
   const kind = isScheduleEvent ? "event" : "send";
   const text = bodyLines.join("\n").trim();
-  return { kind, text, rawContent: rawUserContent };
+  return { kind, text, rawContent: rawUserContent, rawMessages };
 }
 
 export async function startTestPlurnkDaemon({
@@ -71,6 +81,7 @@ export async function startTestPlurnkDaemon({
   timeZone?: string;
 } = {}): Promise<TestPlurnkDaemon> {
   const llmTurns: RecordedLlmTurn[] = [];
+  const scriptedTurns: Array<readonly ScriptedToolCall[]> = [];
   const mockLlmServer: Server = createServer(async (req, res) => {
     if (req.url?.endsWith("/models")) {
       res.writeHead(200, { "content-type": "application/json" });
@@ -83,19 +94,39 @@ export async function startTestPlurnkDaemon({
       chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
     }
     const body = JSON.parse(Buffer.concat(chunks).toString("utf8")) as {
-      messages?: Array<{ content?: unknown }>;
+      messages?: Array<{ role?: string; content?: unknown }>;
       stream?: boolean;
     };
-    const lastMessageContent = extractTextFromMessageContent(body.messages?.at(-1)?.content);
-    const turnInput = extractLatestTurnInput(lastMessageContent);
+    const rawMessages = body.messages ?? [];
+    const lastUserMessage = [...rawMessages].reverse().find((m) => m.role === "user");
+    const lastMessageContent = extractTextFromMessageContent(
+      lastUserMessage?.content ?? rawMessages.at(-1)?.content,
+    );
+    const turnInput = extractLatestTurnInput(lastMessageContent, rawMessages);
     llmTurns.push(turnInput);
 
+    const scripted = scriptedTurns.shift();
     const replyText =
       turnInput.text.toLowerCase() === "ping" ? "pong" : `Pong: ${turnInput.text || "ok"}`;
-    const toolArguments = JSON.stringify({
-      aside: "responding to household member",
-      text: replyText,
-    });
+    const wireCalls = (
+      scripted ?? [
+        {
+          name: "done",
+          arguments: {
+            aside: "responding to household member",
+            text: replyText,
+          },
+        },
+      ]
+    ).map((call, index) => ({
+      index,
+      id: `call_${llmTurns.length}_${index}`,
+      type: "function" as const,
+      function: {
+        name: call.name,
+        arguments: JSON.stringify(call.arguments),
+      },
+    }));
 
     if (body.stream === false) {
       res.writeHead(200, { "content-type": "application/json" });
@@ -111,16 +142,7 @@ export async function startTestPlurnkDaemon({
               message: {
                 role: "assistant",
                 content: null,
-                tool_calls: [
-                  {
-                    id: `call_${llmTurns.length}`,
-                    type: "function",
-                    function: {
-                      name: "done",
-                      arguments: toolArguments,
-                    },
-                  },
-                ],
+                tool_calls: wireCalls.map(({ index: _index, ...rest }) => rest),
               },
               finish_reason: "tool_calls",
             },
@@ -141,17 +163,7 @@ export async function startTestPlurnkDaemon({
             index: 0,
             delta: {
               role: "assistant",
-              tool_calls: [
-                {
-                  index: 0,
-                  id: `call_${llmTurns.length}`,
-                  type: "function",
-                  function: {
-                    name: "done",
-                    arguments: toolArguments,
-                  },
-                },
-              ],
+              tool_calls: wireCalls,
             },
             finish_reason: null,
           },
@@ -217,6 +229,9 @@ export async function startTestPlurnkDaemon({
     stateRoot,
     daemon,
     llmTurns,
+    enqueueToolTurn(calls) {
+      scriptedTurns.push(calls);
+    },
     async stop() {
       if (stopped) return;
       stopped = true;

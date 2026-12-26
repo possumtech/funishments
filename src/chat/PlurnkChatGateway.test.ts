@@ -9,6 +9,7 @@ import type { Member } from "../planner/Planner.ts";
 import PlurnkChatGateway, {
   actorIdForMember,
   actorProfileForMember,
+  DEFAULT_COACHING_SESSION_SCOPES,
   type PlurnkActorProfile,
   principalForMember,
 } from "./PlurnkChatGateway.ts";
@@ -51,6 +52,10 @@ interface ResumeRecord {
   sessionId: string | null;
   replayFrom: unknown;
   projection: string | null;
+  scopes: readonly string[] | null;
+  visibility: string | null;
+  attenuate: boolean | null;
+  persona: string | null;
 }
 
 interface PromptRecord {
@@ -345,15 +350,31 @@ async function startMockPlurnkServer(
         const params = message.params as {
           sessionId?: string;
           replayFrom?: { type?: string; cursorId?: string } | null;
-          _meta?: { plurnk?: { projection?: string } };
+          _meta?: {
+            plurnk?: {
+              projection?: string;
+              scopes?: readonly string[];
+              visibility?: string;
+              attenuate?: boolean;
+              persona?: string | null;
+            };
+          };
         };
         const boundSessionId = params.sessionId ?? "assistant";
-        const projection = params._meta?.plurnk?.projection ?? null;
+        const plurnkMeta = params._meta?.plurnk;
+        const projection = plurnkMeta?.projection ?? null;
+        const effectiveScopes = plurnkMeta?.scopes ?? DEFAULT_COACHING_SESSION_SCOPES;
+        const effectiveVisibility = plurnkMeta?.visibility ?? "actor";
+        const effectivePersona = plurnkMeta?.persona ?? null;
         socketSessionIds.set(socket, boundSessionId);
         resumes.push({
           sessionId: params.sessionId ?? null,
           replayFrom: params.replayFrom ?? null,
           projection,
+          scopes: plurnkMeta?.scopes ?? null,
+          visibility: plurnkMeta?.visibility ?? null,
+          attenuate: plurnkMeta?.attenuate ?? null,
+          persona: effectivePersona,
         });
         if (params.replayFrom?.type === "start") {
           replays += 1;
@@ -419,7 +440,13 @@ async function startMockPlurnkServer(
               plurnk: {
                 sessionId: 9,
                 workspace: { id: 2, name: "assistant" },
-                session: { id: 9, name: "assistant" },
+                session: {
+                  id: 9,
+                  name: "assistant",
+                  persona: effectivePersona,
+                  capabilityScope: [...effectiveScopes],
+                  visibility: effectiveVisibility,
+                },
               },
             },
           },
@@ -813,6 +840,10 @@ describe("PlurnkChatGateway", () => {
         sessionId: "assistant",
         replayFrom: null,
         projection: "messages",
+        scopes: [...DEFAULT_COACHING_SESSION_SCOPES],
+        visibility: "actor",
+        attenuate: true,
+        persona: null,
       });
       assert.equal(aliceTurn.memberMessage.text, "What are my tasks?");
       assert.equal(aliceTurn.avatarMessage.text, "Assistant heard (alice): What are my tasks?");
@@ -1169,6 +1200,10 @@ describe("PlurnkChatGateway", () => {
         sessionId: "assistant",
         replayFrom: null,
         projection: "messages",
+        scopes: [...DEFAULT_COACHING_SESSION_SCOPES],
+        visibility: "actor",
+        attenuate: true,
+        persona: null,
       });
 
       await gateway.send(ALICE, "Live before hibernate");

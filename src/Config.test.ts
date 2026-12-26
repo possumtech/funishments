@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { describe, test } from "node:test";
-import Config from "./Config.ts";
+import Config, { DEFAULT_PLURNK_ROOTS, DEFAULT_PLURNK_SCOPES } from "./Config.ts";
 import { InputError } from "./errors.ts";
 
 const VALID = {
@@ -31,6 +31,9 @@ describe("Config", () => {
     assert.equal(config.agent.avatarUrl, "/agent.svg");
     assert.equal(config.agent.emoji, null);
     assert.equal(config.agent.sendIcon, "↑");
+    assert.equal(config.plurnk.persona, null);
+    assert.deepEqual(config.plurnk.scopes, DEFAULT_PLURNK_SCOPES);
+    assert.equal(config.plurnk.roots, DEFAULT_PLURNK_ROOTS);
     assert.equal(config.rewards.unit, "points");
     assert.equal(config.rewards.dailyCap, 300);
     assert.equal(config.rewards.tomorrowCap, 150);
@@ -46,6 +49,9 @@ describe("Config", () => {
       FUNISHMENTS_AGENT_AVATAR_URL: "/custom-coach.svg",
       FUNISHMENTS_AGENT_EMOJI: "🤖",
       FUNISHMENTS_AGENT_SEND_ICON: ">",
+      FUNISHMENTS_PLURNK_PERSONA: "coach",
+      FUNISHMENTS_PLURNK_SCOPES: "entries:write, files:read, mcp:funishments, schedule:write",
+      FUNISHMENTS_PLURNK_ROOTS: "plurnk, project",
       FUNISHMENTS_REWARD_UNIT: "credits",
       FUNISHMENTS_REWARD_DAILY_CAP: "500",
       FUNISHMENTS_REWARD_TOMORROW_CAP: "200",
@@ -59,6 +65,14 @@ describe("Config", () => {
     assert.equal(config.agent.emoji, "🤖");
     assert.equal(config.agent.sendIcon, ">");
     assert.equal(config.plurnk.session, "coach");
+    assert.equal(config.plurnk.persona, "coach");
+    assert.deepEqual(config.plurnk.scopes, [
+      "entries:write",
+      "files:read",
+      "mcp:funishments",
+      "schedule:write",
+    ]);
+    assert.equal(config.plurnk.roots, "project,plurnk");
     assert.equal(config.rewards.unit, "credits");
     assert.equal(config.rewards.dailyCap, 500);
     assert.equal(config.rewards.tomorrowCap, 200);
@@ -95,6 +109,19 @@ describe("Config", () => {
     assert.throws(() => Config.from({ ...VALID, FUNISHMENTS_SCHEME: "chartreuse" }), InputError);
     assert.throws(
       () => Config.from({ ...VALID, FUNISHMENTS_AGENT_EMOJI: "x".repeat(33) }),
+      InputError,
+    );
+    assert.throws(() => Config.from({ ...VALID, FUNISHMENTS_PLURNK_SCOPES: "acp" }), InputError);
+    assert.throws(
+      () => Config.from({ ...VALID, FUNISHMENTS_PLURNK_SCOPES: "exec:bogus" }),
+      InputError,
+    );
+    assert.throws(
+      () => Config.from({ ...VALID, FUNISHMENTS_PLURNK_ROOTS: "project,personal" }),
+      InputError,
+    );
+    assert.throws(
+      () => Config.from({ ...VALID, FUNISHMENTS_PLURNK_PERSONA: "../BadPersona" }),
       InputError,
     );
   });

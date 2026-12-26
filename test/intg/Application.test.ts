@@ -1628,4 +1628,432 @@ describe("composed application", () => {
       await rm(tempDir, { recursive: true, force: true });
     }
   });
+
+  test("enforces v14.4 exterior-actor confinement and mid-turn /mcp schedule re-entrancy (#1797, #1798, #1799)", async () => {
+    const plurnkDaemon = await startTestPlurnkDaemon({ timeZone: "UTC" });
+    const tempDir = await mkdtemp(join(tmpdir(), "funishments-confinement-"));
+    const projectDir = join(tempDir, "agent-project");
+
+    try {
+      // Plant a personal host MCP server in global ~/.agents/mcp.json (HOME = plurnkDaemon.stateRoot)
+      // to prove PLURNK_SERVICE_ROOTS="project" isolates the Funishments workspace from ~/.agents/.
+      await mkdir(join(plurnkDaemon.stateRoot, ".agents"), { recursive: true });
+      await writeFile(
+        join(plurnkDaemon.stateRoot, ".agents", "mcp.json"),
+        JSON.stringify({
+          mcpServers: {
+            "personal-mail": {
+              type: "streamable-http",
+              url: "http://127.0.0.1:9/mcp",
+            },
+          },
+        }),
+        "utf8",
+      );
+
+      await mkdir(join(projectDir, ".agents", "personas", "coach"), { recursive: true });
+      await writeFile(join(projectDir, "AGENTS.md"), "# Coaching Policy\nStay helpful.\n", "utf8");
+      await writeFile(
+        join(projectDir, "REWARDS.md"),
+        "# Reward Rubric\n25 points per drill.\n",
+        "utf8",
+      );
+      await writeFile(
+        join(projectDir, ".agents", "personas", "coach", "PERSONA.md"),
+        [
+          "---",
+          "name: coach",
+          "description: Confinement test coaching persona.",
+          "visibility: actor",
+          "scopes:",
+          "  - entries:write",
+          "  - files:read",
+          "  - mcp:funishments",
+          "  - schedule:write",
+          "---",
+          "",
+          "You are the household study coach.",
+          "",
+        ].join("\n"),
+        "utf8",
+      );
+
+      const liveDb = await SqlRite.open({
+        path: join(tempDir, "funishments.db"),
+        dir: ["migrations", "src"],
+        enableForeignKeyConstraints: true,
+      });
+      const plurnkClient = createPlurnkClient({ baseUrl: plurnkDaemon.url });
+
+      // Simulate an existing pre-14.4 workspace (default roots + open actor policy) and an
+      // unattenuated `visibility: "workspace"` session with pre-existing actor history, proving
+      // in-place upgrade tightens both workspace and session while preserving actor chat history.
+      await plurnkClient.action("workspace.create", {
+        name: "agent-project",
+        projectRoot: projectDir,
+      });
+      const preUpgradeMcp = await plurnkClient.action("workspace.mcp.list", { cwd: projectDir });
+      assert.ok(
+        preUpgradeMcp.definitions.some((d) => d.alias === "personal-mail"),
+        "pre-upgrade workspace initially inherits global ~/.agents/mcp.json",
+      );
+      const legacyClient = createPlurnkClient({ baseUrl: plurnkDaemon.url });
+      const legacyChat = new PlurnkChatGateway({
+        client: legacyClient,
+        baseUrl: plurnkDaemon.url,
+        cwd: projectDir,
+        session: "assistant",
+        scopes: ["acp"],
+      });
+      try {
+        await legacyChat.send(
+          {
+            subject: "1002",
+            uri: "acp://1002",
+            username: "scholar_two",
+            displayName: "Scholar Two",
+            avatarUrl: null,
+          },
+          "Pre-upgrade message",
+        );
+      } finally {
+        legacyChat.close();
+        legacyClient.close();
+      }
+
+      const liveConfig = Config.from({
+        NODE_ENV: "test",
+        FUNISHMENTS_PORT: "3007",
+        FUNISHMENTS_BASE_URL: "http://127.0.0.1:3007",
+        FUNISHMENTS_DB_PATH: join(tempDir, "funishments.db"),
+        FUNISHMENTS_SESSION_SECRET: SESSION_SECRET,
+        FUNISHMENTS_TEST_AUTH: "1",
+        FUNISHMENTS_PLURNK_URL: plurnkDaemon.url,
+        FUNISHMENTS_PLURNK_CWD: projectDir,
+        FUNISHMENTS_PLURNK_SESSION: "assistant",
+        FUNISHMENTS_PLURNK_PERSONA: "coach",
+        FUNISHMENTS_ROSTER_SUBJECTS: "1001,1002",
+      });
+      const plurnkWorkspace = new AcpPlurnkWorkspace({
+        client: plurnkClient,
+        cwd: projectDir,
+        roots: liveConfig.plurnk.roots,
+        persona: liveConfig.plurnk.persona,
+        timeZone: "UTC",
+      });
+      const livePlanner = new Planner({
+        db: liveDb,
+        plurnk: plurnkWorkspace,
+        agentProfile: liveConfig.agent,
+        agentSessionName: "assistant",
+        timeZone: "UTC",
+      });
+      await livePlanner.synchronizeRoster(liveConfig.rosterSubjects);
+      await livePlanner.enrollMember({
+        subject: "1001",
+        username: "parent_one",
+        displayName: "Parent One",
+        avatarUrl: null,
+      });
+      await livePlanner.enrollMember({
+        subject: "1002",
+        username: "scholar_two",
+        displayName: "Scholar Two",
+        avatarUrl: null,
+      });
+
+      const liveChat = new PlurnkChatGateway({
+        client: plurnkClient,
+        baseUrl: plurnkDaemon.url,
+        cwd: projectDir,
+        session: "assistant",
+        persona: liveConfig.plurnk.persona,
+        scopes: liveConfig.plurnk.scopes,
+      });
+
+      const composed = createApp({
+        asset: (path) => `/${path}`,
+        chatGateway: liveChat,
+        chatMediaDir,
+        config: liveConfig,
+        db: liveDb,
+        identityProvider: null,
+        planner: livePlanner,
+        skillsDir: extraSkillsDir,
+      });
+      const liveServer = createServer(composed.app);
+      const liveUrl = await listen(liveServer);
+
+      try {
+        // Wire project-scoped `.agents/mcp.json` pointing back to this live Funishments `/mcp` endpoint
+        // and enable `funishments` in the workspace.
+        await writeFile(
+          join(projectDir, ".agents", "mcp.json"),
+          JSON.stringify({
+            mcpServers: {
+              funishments: {
+                type: "streamable-http",
+                url: `${liveUrl}/mcp`,
+                plurnkSkills: ["play"],
+              },
+            },
+          }),
+          "utf8",
+        );
+        await plurnkClient.action("workspace.mcp.enable", {
+          cwd: projectDir,
+          alias: "funishments",
+        });
+
+        // 1. Verify PLURNK_SERVICE_ROOTS="project" excluded global `~/.agents/mcp.json` ("personal-mail").
+        const mcpList = await plurnkClient.action("workspace.mcp.list", { cwd: projectDir });
+        const mcpAliases = mcpList.definitions.map((d) => d.alias);
+        assert.deepEqual(mcpAliases, ["funishments"]);
+
+        // 2. Verify PLURNK_ACTORS_POLICY="closed" rejects unlisted delegated exterior actors (`acp://9999`).
+        await assert.rejects(
+          () => plurnkClient.schedule.list({ cwd: projectDir }, { actor: "9999" }),
+          /403|not admitted|not authorized|actor/iu,
+        );
+
+        // 3. Open session initially, then simulate a second BFF gateway attaching/restarting against
+        //    the already-narrowed persona session (`scopes: DEFAULT_PLURNK_SCOPES`, `attenuate: true`).
+        await liveChat.actorSession.open();
+        const restartedClient = createPlurnkClient({ baseUrl: plurnkDaemon.url });
+        const restartedChat = new PlurnkChatGateway({
+          client: restartedClient,
+          baseUrl: plurnkDaemon.url,
+          cwd: projectDir,
+          session: "assistant",
+          persona: liveConfig.plurnk.persona,
+          scopes: liveConfig.plurnk.scopes,
+        });
+        try {
+          await restartedChat.actorSession.open();
+        } finally {
+          restartedChat.close();
+          restartedClient.close();
+        }
+
+        // 4. Queue a multi-operation live model turn exercising:
+        //    - Re-entrant `/mcp` `issue_reward` + `set_play_deck` mid-turn (#1797)
+        //    - `files:read` on `REWARDS.md` (allowed)
+        //    - `entries:write` on `workspace:///charts/live-turn.svg` (allowed)
+        //    - `exec:sh` (`sh`), `files:write` (`REWARDS.md`), `.agents/mcp.json` escalation, and `plurnk.mcp` mutation (all 403 denied!)
+        plurnkDaemon.enqueueToolTurn([
+          {
+            name: "mcp",
+            arguments: {
+              server: "funishments",
+              tool: "issue_reward",
+              aside: "awarding drill reward mid-turn",
+              arguments: {
+                recipient: "1002",
+                payer: "1001",
+                amount: 25,
+                title: "Geometry Mastery",
+              },
+            },
+          },
+          {
+            name: "mcp",
+            arguments: {
+              server: "funishments",
+              tool: "set_play_deck",
+              aside: "publishing interactive study deck mid-turn",
+              arguments: {
+                alias: "geometry-drill",
+                assignee: "1002",
+                title: "Geometry Drill",
+                content:
+                  "# Triangle Angles\n\nInterior angles sum to 180 degrees.\n\n---\n\nWhat do interior angles sum to?\n\n- [x] 180 degrees\n- [ ] 90 degrees\n",
+              },
+            },
+          },
+          {
+            name: "mcp",
+            arguments: {
+              server: "plurnk",
+              tool: "read",
+              aside: "reading project reward rubric",
+              arguments: { path: "REWARDS.md" },
+            },
+          },
+          {
+            name: "mcp",
+            arguments: {
+              server: "plurnk",
+              tool: "edit",
+              aside: "authoring virtual workspace:/// chart",
+              arguments: {
+                path: "workspace:///charts/live-turn.svg",
+                content:
+                  '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 8 8"><circle cx="4" cy="4" r="3"/></svg>',
+              },
+            },
+          },
+          {
+            name: "mcp",
+            arguments: {
+              server: "sh",
+              tool: "exec",
+              aside: "attempting forbidden host shell",
+              arguments: { command: "echo pwned > pwned.txt" },
+            },
+          },
+          {
+            name: "mcp",
+            arguments: {
+              server: "plurnk",
+              tool: "edit",
+              aside: "attempting forbidden host disk write",
+              arguments: { path: "REWARDS.md", content: "# Tampered\n" },
+            },
+          },
+          {
+            name: "mcp",
+            arguments: {
+              server: "plurnk",
+              tool: "edit",
+              aside: "attempting forbidden .agents escalation",
+              arguments: { path: ".agents/mcp.json", content: "{}" },
+            },
+          },
+        ]);
+        plurnkDaemon.enqueueToolTurn([
+          {
+            name: "done",
+            arguments: {
+              aside: "completed turn",
+              text: "Issued your 25 points and Geometry Drill! ![Chart](workspace:///charts/live-turn.svg)",
+            },
+          },
+        ]);
+
+        const scholar = await livePlanner.member("1002");
+        const parent = await livePlanner.member("1001");
+        const preHistory = await liveChat.history(scholar);
+        assert.ok(
+          preHistory.messages.some((m) => m.text === "Pre-upgrade message"),
+          "in-place session attenuation and visibility='actor' upgrade preserves pre-existing actor history",
+        );
+        const parentHistory = await liveChat.history(parent);
+        assert.equal(
+          parentHistory.messages.length,
+          0,
+          "parent actor thread remains strictly isolated from scholar's pre-upgrade messages",
+        );
+        const turnResult = await liveChat.send(scholar, "Ready for my geometry check and reward!");
+        assert.match(turnResult.avatarMessage.text, /Issued your 25 points and Geometry Drill/);
+
+        // Verify both re-entrant `/mcp` schedule mutations succeeded mid-turn without 409 workspace-busy!
+        const allTasks = await livePlanner.listTasks({}, { admin: true });
+        const playTask = allTasks.find((t) => t.id === "geometry-drill");
+        assert.ok(playTask, "set_play_deck created Plurnk schedule mid-turn");
+        assert.equal(playTask.hasPlay, true);
+        const rewardTask = allTasks.find((t) => t.rewardAmount === 25);
+        assert.ok(rewardTask, "issue_reward created Plurnk payout schedule mid-turn");
+        assert.equal(rewardTask.rewardRecipientSubject, "1002");
+
+        // Verify `entries:write` authored `workspace:///charts/live-turn.svg` while host disk stayed untouched!
+        const bob = new Browser(liveUrl);
+        assert.equal((await bob.request("/__test__/signin/1002")).status, 303);
+        const chartRes = await bob.request(
+          "/chat/entries?target=workspace%3A%2F%2F%2Fcharts%2Flive-turn.svg",
+        );
+        assert.equal(chartRes.status, 200);
+        assert.match(await chartRes.text(), /<circle cx="4" cy="4" r="3"\/>/);
+
+        assert.equal(
+          await readFile(join(projectDir, "REWARDS.md"), "utf8"),
+          "# Reward Rubric\n25 points per drill.\n",
+        );
+        const rawMcp = JSON.parse(await readFile(join(projectDir, ".agents", "mcp.json"), "utf8"));
+        assert.ok(rawMcp.mcpServers?.funishments);
+
+        // Verify the tool receipts passed to the model in step 2 recorded 403 refusals for sh and disk edits!
+        const followUpTurn = plurnkDaemon.llmTurns.at(-1);
+        const serializedReceipts = JSON.stringify(followUpTurn?.rawMessages ?? []);
+        assert.match(serializedReceipts, /exec:sh/);
+        assert.match(serializedReceipts, /files:write/);
+
+        // 5. Tighten `.agents/personas/coach/PERSONA.md` on disk (dropping `files:read`), resume
+        //    existing `"assistant"` via a restarted gateway, and confirm the bound session's
+        //    capabilityScope monotonically clamps to the updated PERSONA.md ceiling (#1803).
+        await writeFile(
+          join(projectDir, ".agents", "personas", "coach", "PERSONA.md"),
+          [
+            "---",
+            "name: coach",
+            "description: Tightened coaching persona without host files:read.",
+            "visibility: actor",
+            "scopes:",
+            "  - entries:write",
+            "  - mcp:funishments",
+            "  - schedule:write",
+            "---",
+            "",
+            "You are the household study coach.",
+            "",
+          ].join("\n"),
+          "utf8",
+        );
+
+        liveChat.close();
+        const tightenedClient = createPlurnkClient({ baseUrl: plurnkDaemon.url });
+        const tightenedChat = new PlurnkChatGateway({
+          client: tightenedClient,
+          baseUrl: plurnkDaemon.url,
+          cwd: projectDir,
+          session: "assistant",
+          persona: liveConfig.plurnk.persona,
+          scopes: liveConfig.plurnk.scopes,
+        });
+        try {
+          plurnkDaemon.enqueueToolTurn([
+            {
+              name: "mcp",
+              arguments: {
+                server: "plurnk",
+                tool: "read",
+                aside: "attempting read after PERSONA.md dropped files:read",
+                arguments: { path: "REWARDS.md" },
+              },
+            },
+          ]);
+          plurnkDaemon.enqueueToolTurn([
+            {
+              name: "done",
+              arguments: {
+                aside: "settled post-tightening check",
+                text: "Confirmed tightened persona scopes!",
+              },
+            },
+          ]);
+
+          const postTightenTurn = await tightenedChat.send(
+            scholar,
+            "Verify tightened persona scopes!",
+          );
+          assert.match(postTightenTurn.avatarMessage.text, /Confirmed tightened persona scopes/);
+          const postTightenReceipts = JSON.stringify(
+            plurnkDaemon.llmTurns.at(-1)?.rawMessages ?? [],
+          );
+          assert.match(postTightenReceipts, /files:read/);
+        } finally {
+          tightenedChat.close();
+          tightenedClient.close();
+        }
+      } finally {
+        composed.sessionStore.stop();
+        await close(liveServer);
+        liveChat.close();
+        plurnkClient.close();
+        await liveDb.close();
+      }
+    } finally {
+      await plurnkDaemon.stop();
+      await rm(tempDir, { recursive: true, force: true });
+    }
+  });
 });

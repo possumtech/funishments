@@ -7,12 +7,15 @@ import {
   PlurnkAcpClient,
   type PlurnkActorSession,
 } from "@plurnk/plurnk-acp/client";
+import { DEFAULT_PLURNK_SCOPES } from "../Config.ts";
 import type { Member } from "../planner/Planner.ts";
 import { parsePlurnkTarget } from "../plurnk/PlurnkWorkspace.ts";
 import type ChatGateway from "./ChatGateway.ts";
 import type { ChatMessage, ChatPage, ChatTurn } from "./ChatGateway.ts";
 import { validateChatMessage } from "./LoopbackChatGateway.ts";
 import { createChatMessage } from "./renderChatMessage.ts";
+
+export const DEFAULT_COACHING_SESSION_SCOPES: readonly string[] = DEFAULT_PLURNK_SCOPES;
 
 const DEFAULT_PLURNK_BASE_URL = "http://127.0.0.1:1066";
 const DEFAULT_SESSION = "assistant";
@@ -251,6 +254,8 @@ export default class PlurnkChatGateway implements ChatGateway {
     token,
     session = DEFAULT_SESSION,
     workspace,
+    persona = null,
+    scopes = DEFAULT_COACHING_SESSION_SCOPES,
     agentName = DEFAULT_AGENT_NAME,
     cwd = resolve("."),
     defaultLimit = DEFAULT_PAGE_LIMIT,
@@ -264,6 +269,8 @@ export default class PlurnkChatGateway implements ChatGateway {
     token?: string | null;
     session?: string;
     workspace?: string | null;
+    persona?: string | null;
+    scopes?: readonly string[];
     agentName?: string;
     cwd?: string;
     defaultLimit?: number;
@@ -295,6 +302,10 @@ export default class PlurnkChatGateway implements ChatGateway {
       ...(this.#sessionTarget.workspaceName !== undefined && !rawSessionTrimmed.includes("#")
         ? { workspaceName: this.#sessionTarget.workspaceName }
         : {}),
+      ...(persona ? { persona } : {}),
+      scopes,
+      visibility: "actor",
+      attenuate: true,
       create: createSession,
       delegateActor: true,
       projection: "messages",
