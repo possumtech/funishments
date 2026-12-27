@@ -4,7 +4,7 @@
 
 Funishments is a self-hosted daily accountability, interactive study, and
 coaching application for a closed allowlisted roster, built as an idiomatic
-application over [Plurnk](https://github.com/plurnk/plurnk-service) ACP (`v14.4+`).
+application over [Plurnk](https://github.com/plurnk/plurnk-service) ACP (`v14.5+`).
 It is not a general calendar, multi-tenant SaaS, or role-hierarchy manager.
 Every obligation is scheduled by local calendar date in the configured IANA
 timezone (`FUNISHMENTS_TIME_ZONE`, defaulting to `UTC`), progresses from
@@ -22,9 +22,12 @@ than maintaining shadow roster or task tables:
     records (`acp://<robloxSubject>`).
   - On startup and login, Funishments locks the workspace actor directory to
     `PLURNK_ACTORS_POLICY = "closed"` (`client.actors.setPolicy("closed")`),
-    isolates workspace configuration roots to `PLURNK_SERVICE_ROOTS = "project"`
-    (configurable via `FUNISHMENTS_PLURNK_ROOTS`, preventing host `~/.agents/`
-    MCP/skill/env bleed), and synchronizes `FUNISHMENTS_ROSTER_SUBJECTS` with
+    sets `PLURNK_SERVICE_PROPOSALS = "accept"` (so attenuated session operations
+    execute directly within their capability ceiling without interactive steward
+    modals), isolates workspace configuration roots to
+    `PLURNK_SERVICE_ROOTS = "project"` (configurable via
+    `FUNISHMENTS_PLURNK_ROOTS`, preventing host `~/.agents/` MCP/skill/env
+    bleed), and synchronizes `FUNISHMENTS_ROSTER_SUBJECTS` with
     `workspace.actors` via partial SCIM updates (`client.actors.patch`,
     `active: true` for allowlisted subjects, `active: false` for removed
     subjects), preserving operator-curated SCIM attributes and URI-namespaced
@@ -37,8 +40,10 @@ than maintaining shadow roster or task tables:
     `assignee`: `acp://<subject>`).
   - Schedules use RFC 5545 `VALUE=DATE` rules (`DTSTART;VALUE=DATE:YYYYMMDD`
     with `RRULE:...` and optional `UNTIL=YYYYMMDD` or `COUNT` bounds) plus
-    `sticky: boolean`, `title`, optional plain-text `description` (`note`), and
-    `funishments:*` vendor extensions (`funishments:emoji`,
+    `sticky: boolean`, `ephemeral: true` on single-occurrence and bounded
+    schedules (retiring automatically from `workspace.schedule` after their
+    terminal day's midnight), `title`, optional plain-text `description`
+    (`note`), and `funishments:*` vendor extensions (`funishments:emoji`,
     `funishments:createdAt`, `funishments:rewardRecipient`,
     `funishments:rewardAmount`).
   - Obligations authored directly by the agent via `plurnk.schedule` without
@@ -161,19 +166,27 @@ In `/chat`, `PlurnkChatGateway` wraps `@plurnk/plurnk-acp/client`'s
 `PlurnkActorSession` (`createActorSession`):
 
 - Opens the coaching session fail-closed with `delegateActor: true`,
-  `visibility: "actor"`, `attenuate: true`, optional `FUNISHMENTS_PLURNK_PERSONA`,
-  and a default least-privilege capability ceiling (`entries:write`,
-  `files:read`, `mcp`, `net:read`, `schedule:write` — granting virtual SQLite
-  `workspace:///` entry authoring and project file reading while forbidding host
-  `exec`, host-disk `files:write`, and control-plane `acp` mutations).
-- Multiplexes all active roster actors over a single ACP connection with
-  on-demand per-actor `/messages` cursor pagination, live SSE delta streaming
-  (`/chat/stream`), and wake delta recovery.
+  `visibility: "actor"`, `attenuate: true`, optional `FUNISHMENTS_PLURNK_PERSONA`
+  (validated against `workspace.personas.list` at boot and used to derive
+  default agent username, display name, and session name when explicit
+  `FUNISHMENTS_AGENT_*` / `FUNISHMENTS_PLURNK_SESSION` overrides are omitted),
+  reject-by-default ACP permission gating, and a default least-privilege
+  capability ceiling (`entries:write`, `files:read`, `mcp`, `net:read`,
+  `schedule:write` — granting virtual SQLite `workspace:///` entry authoring and
+  project file reading while forbidding host `exec`, host-disk `files:write`,
+  and control-plane `acp` mutations).
+- Multiplexes all active roster actors statelessly over a single ACP connection
+  with on-demand per-actor `/messages` log-coordinate cursor pagination, live
+  `onState` per-actor thinking state, progressive-enhancement `plurnk.question`
+  form elicitations (`POST /chat/elicitations/:elicitationId` with 1-tap
+  Dismiss), live SSE delta streaming (`/chat/stream`), and wake delta recovery.
 - Renders classless HTML: `<figure><table>` responsive GFM tables, KaTeX MathML,
   classless inline Mermaid SVGs, native `ActorMessageAttachment` figures,
-  authenticated `/chat/media/:filename` files, `/skills/media/:skill/*` skill
-  assets (falling back to Plurnk `readEntry("skill://...")`), and authenticated
-  `/chat/entries?target=workspace:///...` workspace entry proxying.
+  authenticated `/skills/media/:skill/*` skill assets (falling back to Plurnk
+  `readEntry("skill://...")`), and authenticated
+  `/chat/entries?target=workspace:///...` workspace entry proxying (rewritten
+  automatically from inline `workspace:///...` Markdown targets) with `ETag` /
+  `304 Not Modified` revalidation.
 
 ## Identity and Authorization
 
@@ -200,7 +213,7 @@ all roster inspection and general obligation CRUD/settlement directly):
   the built-in `skill://play/SKILL.md` deck authoring specification and any
   additional skills mounted under `FUNISHMENTS_SKILLS_DIR`.
 - Exposes `set_play_deck`, `get_play_task`, `list_play_tasks`,
-  `reopen_play_card`, `get_reward_ledger`, `issue_reward`, `save_chat_media`,
+  `reopen_play_card`, `get_reward_ledger`, `issue_reward`,
   and snapshot resource `mcp:///play-and-rewards`.
 
 ## Legal, PWA, and Architectural Stack
@@ -221,6 +234,6 @@ all roster inspection and general obligation CRUD/settlement directly):
   `azure` and served at `/scheme.css`], `structure`, `style`, `state`) enforced
   by `stylelint` (`otm/layer-discipline`) and `otm-lint`.
 - **SQL-First Persistence**: `@possumtech/sqlrite` v7 over `node:sqlite` owns
-  all relational persistence (`STRICT` tables, trigger-enforced reward caps, and
+  all relational persistence (`STRICT` tables and
   WAL reader concurrency). SQL string literals outside `.sql` files fail
   `npm run check:sql-boundary`.

@@ -18,7 +18,7 @@
 <link rel="stylesheet" href="<%- asset('styles.css') %>">
 <script type="module" src="<%- asset('client.js') %>"></script>
 </head>
-<body data-offline="false"<% if (locals.agent) { %> data-agent-name="<%= agent.displayName %>"<% } %><% if (locals.page) { %> data-page="<%= page %>"<% } %>>
+<body data-offline="false"<% if (locals.agent) { %> data-agent-name="<%= agent.displayName %>"<% } %><% if (locals.page) { %> data-page="<%= page %>"<% } %><% if (locals.chat && chat.thinking) { %> data-chat-pending="true"<% } %>>
 <% if (locals.member) { %>
 <header data-account-header>
   <nav aria-label="Funishments">

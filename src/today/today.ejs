@@ -123,15 +123,11 @@
   data-chat
   data-route="chat"
   aria-label="Chat"
-  data-last-message-id="<%= chat.messages.at(-1)?.id || '0' %>"
+  data-last-cursor="<%= chat.messages.at(-1)?.cursor || '' %>"
   <% if (chat.nextCursor) { %>data-before-cursor="<%= chat.nextCursor %>"<% } %>
-  <% if (locals.chatUnavailable) { %>data-chat-unavailable="true"<% } %>
 >
-  <% const agentDisplayName = locals.agent ? agent.displayName : 'Assistant'; %>
   <% const agentSendIcon = locals.agent ? agent.sendIcon : '↑'; %>
-  <% if (locals.chatUnavailable) { %>
-  <p id="chat-unavailable" data-chat-unavailable-notice role="status">Chat with <%= agentDisplayName %> is temporarily unavailable. Tasks and Play are still ready.</p>
-  <% } %>
+  <% const activeElicitations = chat.elicitations || []; %>
   <p id="chat-error" data-chat-error-notice role="alert" data-text="chat-error"></p>
   <button id="chat-older" type="button" data-chat-older>Earlier messages</button>
   <div id="chat-log" data-chat-log role="log" aria-label="Conversation">
@@ -139,9 +135,88 @@
     <article
       data-chat-message
       data-message-id="<%= message.id %>"
+      <% if (message.cursor) { %>data-message-cursor="<%= message.cursor %>"<% } %>
       data-sender="<%= message.sender %>"
     >
       <div data-chat-body><%- message.html %></div>
+    </article>
+    <% }); %>
+  </div>
+  <div id="chat-elicitations" data-chat-elicitations aria-live="polite">
+    <% activeElicitations.forEach((elicitation) => { %>
+    <article data-chat-elicitation data-elicitation-id="<%= elicitation.id %>">
+      <div data-chat-body><%- elicitation.messageHtml %></div>
+      <form
+        method="post"
+        action="/chat/elicitations/<%= encodeURIComponent(elicitation.id) %>"
+        data-elicitation-form
+        data-network-mutation
+      >
+        <input type="hidden" name="_csrf" value="<%= csrfToken %>">
+        <% if (elicitation.singleTap && elicitation.fields[0]) { %>
+        <% const singleField = elicitation.fields[0]; %>
+        <div data-elicitation-choices>
+          <% singleField.options.forEach((option) => { %>
+          <button
+            type="submit"
+            name="field_<%= singleField.name %>"
+            value="<%= option.value %>"
+            data-elicitation-choice
+            data-bind="disabled:offline"
+          ><%= option.label %></button>
+          <% }); %>
+        </div>
+        <% } else { %>
+        <% elicitation.fields.forEach((field) => { %>
+        <% if (field.kind === 'single_select' || field.kind === 'multi_select') { %>
+        <fieldset data-elicitation-field>
+          <% if (field.label) { %>
+          <legend><%= field.label %></legend>
+          <% } %>
+          <% field.options.forEach((option, optIdx) => { %>
+          <label data-elicitation-option>
+            <input
+              type="<%= field.kind === 'multi_select' ? 'checkbox' : 'radio' %>"
+              name="field_<%= field.name %>"
+              value="<%= option.value %>"
+              <% if (field.kind === 'single_select' && field.required && optIdx === 0) { %>required<% } %>
+            >
+            <span><%= option.label %></span>
+          </label>
+          <% }); %>
+        </fieldset>
+        <% } else { %>
+        <label data-elicitation-field>
+          <% if (field.label) { %>
+          <span><%= field.label %></span>
+          <% } %>
+          <input
+            type="text"
+            name="field_<%= field.name %>"
+            aria-label="<%= field.label || elicitation.message %>"
+            placeholder="Your answer…"
+            maxlength="2000"
+            autocomplete="off"
+            <% if (field.required) { %>required<% } %>
+          >
+        </label>
+        <% } %>
+        <% }); %>
+        <% } %>
+        <div data-elicitation-actions>
+          <% if (!elicitation.singleTap) { %>
+          <button type="submit" data-elicitation-submit data-bind="disabled:offline">Answer</button>
+          <% } %>
+          <button
+            type="submit"
+            name="_action"
+            value="cancel"
+            formnovalidate
+            data-elicitation-dismiss
+            data-bind="disabled:offline"
+          >Dismiss</button>
+        </div>
+      </form>
     </article>
     <% }); %>
   </div>
@@ -152,7 +227,14 @@
       </div>
     </article>
   </template>
-  <form id="chat-form" method="post" action="/chat" data-chat-form data-network-mutation>
+  <form
+    id="chat-form"
+    method="post"
+    action="/chat"
+    data-chat-form
+    data-network-mutation
+    <% if (chat.thinking) { %>data-pending="true"<% } %>
+  >
     <input type="hidden" name="_csrf" value="<%= csrfToken %>">
     <fieldset role="group">
       <textarea

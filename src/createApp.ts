@@ -16,8 +16,7 @@ import type IdentityProvider from "./auth/IdentityProvider.ts";
 import SqlriteSessionStore from "./auth/SqlriteSessionStore.ts";
 import type Config from "./Config.ts";
 import type ChatGateway from "./chat/ChatGateway.ts";
-import type { ChatMessage } from "./chat/ChatGateway.ts";
-import { readChatMediaFile } from "./chat/chatMedia.ts";
+import type { ChatElicitation, ChatMessage } from "./chat/ChatGateway.ts";
 import LoopbackChatGateway from "./chat/LoopbackChatGateway.ts";
 import PlurnkChatGateway from "./chat/PlurnkChatGateway.ts";
 import { escapeHtml } from "./chat/renderChatMessage.ts";
@@ -101,6 +100,49 @@ function loadServiceWorkerSource(runtimeFingerprint: string): string {
   );
 }
 
+function normalizeWeakEtag(token: string): string {
+  return token.trim().replace(/^W\//iu, "");
+}
+
+function etagMatches(ifNoneMatchHeader: string | undefined, currentEtag: string | null): boolean {
+  if (!ifNoneMatchHeader || !currentEtag) return false;
+  const trimmed = ifNoneMatchHeader.trim();
+  if (!trimmed) return false;
+  if (trimmed === "*") return true;
+  const target = normalizeWeakEtag(currentEtag);
+  return trimmed.split(",").some((candidate) => normalizeWeakEtag(candidate) === target);
+}
+
+async function waitForActorTurnIdle(
+  chatGateway: ChatGateway,
+  current: Member,
+  timeoutMs = 2_000,
+): Promise<void> {
+  if (!chatGateway.isThinking?.(current)) return;
+  if (!chatGateway.subscribeEvents) return;
+  await new Promise<void>((resolveWait) => {
+    let settled = false;
+    let unsubscribe = (): void => {};
+    const finish = (): void => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      unsubscribe();
+      resolveWait();
+    };
+    const timer = setTimeout(finish, timeoutMs);
+    timer.unref();
+    unsubscribe =
+      chatGateway.subscribeEvents?.(current, {
+        onState: (state) => {
+          if (!state.thinking) finish();
+        },
+      }) ?? (() => {});
+    if (!chatGateway.isThinking?.(current)) {
+      finish();
+    }
+  });
+}
 function routeAlias(value: string): string {
   const alias = value.trim();
   if (!SCHEDULE_ALIAS_PATTERN.test(alias)) throw new NotFoundError();
@@ -200,7 +242,6 @@ function securityHeaders(nodeEnv: Config["nodeEnv"]): RequestHandler {
 export default function createApp({
   asset,
   chatGateway = new LoopbackChatGateway(),
-  chatMediaDir,
   config,
   db,
   identityProvider,
@@ -209,7 +250,6 @@ export default function createApp({
 }: {
   asset: Asset;
   chatGateway?: ChatGateway;
-  chatMediaDir?: string;
   config: Config;
   db: SqlRite;
   identityProvider: IdentityProvider | null;
@@ -220,7 +260,6 @@ export default function createApp({
   const production = config.nodeEnv === "production";
   const cookieName = production ? "__Host-funishments" : "funishments.sid";
   const sessionStore = new SqlriteSessionStore({ db });
-  const resolvedChatMediaDir = chatMediaDir ?? config.media.chatMediaDir;
   const resolvedSkillsDir = skillsDir === undefined ? config.media.skillsDir : skillsDir;
   const schemeCss = readFileSync(resolve(SCHEME_CSS_DIR, `${config.scheme}.css`), "utf8");
   const themeColor = extractThemeColor(schemeCss);
@@ -335,7 +374,6 @@ export default function createApp({
   app.all(
     ["/mcp", "/mcp/"],
     createFunishmentsMcpHandler({
-      chatMediaDir: resolvedChatMediaDir,
       planner,
       sessionSecret: config.sessionSecret,
       skillsDir: resolvedSkillsDir,
@@ -416,18 +454,15 @@ export default function createApp({
       response.redirect(303, "/signin");
       return;
     }
-    const isTaskRefresh = request.get("X-Funishments-Refresh") === "1";
+    const refreshMode = request.get("X-Funishments-Refresh");
+    const isTaskRefresh = refreshMode === "1";
+    const isElicitationRefresh = refreshMode === "elicitations";
     const before = typeof request.query.before === "string" ? request.query.before : null;
-    let chatUnavailable = false;
     const [items, chat] = await Promise.all([
-      planner.today(current.subject),
+      isElicitationRefresh ? Promise.resolve([]) : planner.today(current.subject),
       isTaskRefresh
-        ? Promise.resolve({ messages: [], nextCursor: null })
-        : chatGateway.history(current, { before }).catch((error: unknown) => {
-            chatUnavailable = true;
-            console.error("Failed to load chat history for shell:", error);
-            return { messages: [], nextCursor: null };
-          }),
+        ? Promise.resolve({ messages: [], nextCursor: null, thinking: false, elicitations: [] })
+        : chatGateway.history(current, isElicitationRefresh ? { limit: 1 } : { before }),
     ]);
     const playTasks = items.filter((item) => item.hasPlay && item.occursToday);
     let activePlayTask =
@@ -456,7 +491,6 @@ export default function createApp({
     renderPage(response, "today/today", {
       items,
       chat,
-      chatUnavailable,
       playTasks,
       activePlayTask,
       activePlayPreview,
@@ -512,51 +546,56 @@ export default function createApp({
     response.json(await chatGateway.history(current, { after, before }));
   });
 
-  app.get("/chat/media/:filename", async (request, response) => {
-    member(response);
-    const file = await readChatMediaFile(request.params.filename, resolvedChatMediaDir);
-    response.set({
-      "Cache-Control": "private, max-age=3600",
-      "Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'; sandbox",
-      "Content-Type": file.contentType,
-      "X-Content-Type-Options": "nosniff",
-    });
-    response.send(file.bytes);
-  });
-
   app.get("/chat/entries", async (request, response) => {
     member(response);
     const target = typeof request.query.target === "string" ? request.query.target.trim() : "";
     if (!target || !(chatGateway instanceof PlurnkChatGateway)) {
       throw new NotFoundError();
     }
-    const entry = await chatGateway.readWorkspaceEntry(target);
+    const ifNoneMatch = request.get("If-None-Match")?.trim() || null;
+    const entry = await chatGateway.readWorkspaceEntry(target, { ifNoneMatch });
     if (!entry) {
       throw new NotFoundError();
     }
-    response.set({
-      "Cache-Control": "private, max-age=3600",
+    const headers: Record<string, string> = {
+      "Cache-Control": "private, no-cache",
       "Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'; sandbox",
-      "Content-Type": entry.contentType,
       "X-Content-Type-Options": "nosniff",
       ...(entry.etag ? { ETag: entry.etag } : {}),
+    };
+    if (entry.status === 304 || etagMatches(ifNoneMatch ?? undefined, entry.etag)) {
+      response.set(headers).status(304).end();
+      return;
+    }
+    response.set({
+      ...headers,
+      "Content-Type": entry.contentType,
     });
     response.send(entry.bytes);
   });
 
   app.get("/skills/media/:skill/*mediaPath", async (request, response) => {
     member(response);
+    const ifNoneMatch = request.get("If-None-Match")?.trim() || null;
     try {
       const file = await readSkillMediaFile(
         request.params.skill,
         request.params.mediaPath,
         resolvedSkillsDir,
       );
-      response.set({
+      const headers: Record<string, string> = {
         "Cache-Control": "private, max-age=86400",
         "Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'; sandbox",
-        "Content-Type": file.contentType,
+        ETag: file.etag,
         "X-Content-Type-Options": "nosniff",
+      };
+      if (etagMatches(ifNoneMatch ?? undefined, file.etag)) {
+        response.set(headers).status(304).end();
+        return;
+      }
+      response.set({
+        ...headers,
+        "Content-Type": file.contentType,
       });
       response.send(file.bytes);
       return;
@@ -575,13 +614,23 @@ export default function createApp({
           .trim()
           .replace(/^\/+/u, "");
         if (skillName && subpath && !subpath.includes("..")) {
-          const remote = await chatGateway.readWorkspaceEntry(`skill://${skillName}/${subpath}`);
+          const remote = await chatGateway.readWorkspaceEntry(`skill://${skillName}/${subpath}`, {
+            ifNoneMatch,
+          });
           if (remote) {
-            response.set({
+            const headers: Record<string, string> = {
               "Cache-Control": "private, max-age=86400",
               "Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'; sandbox",
-              "Content-Type": remote.contentType,
               "X-Content-Type-Options": "nosniff",
+              ...(remote.etag ? { ETag: remote.etag } : {}),
+            };
+            if (remote.status === 304 || etagMatches(ifNoneMatch ?? undefined, remote.etag)) {
+              response.set(headers).status(304).end();
+              return;
+            }
+            response.set({
+              ...headers,
+              "Content-Type": remote.contentType,
             });
             response.send(remote.bytes);
             return;
@@ -607,10 +656,33 @@ export default function createApp({
     response.write("retry: 2000\n: connected\n\n");
     const writeMessage = (message: ChatMessage): void => {
       if (!response.writableEnded) {
-        response.write(`id: ${message.id}\nevent: message\ndata: ${JSON.stringify(message)}\n\n`);
+        const eventId = message.cursor ?? message.id;
+        response.write(`id: ${eventId}\nevent: message\ndata: ${JSON.stringify(message)}\n\n`);
       }
     };
-    const unsubscribe = chatGateway.subscribe(current, writeMessage);
+    const writeState = (state: { thinking: boolean }): void => {
+      if (!response.writableEnded) {
+        response.write(`event: state\ndata: ${JSON.stringify(state)}\n\n`);
+      }
+    };
+    const writeElicitation = (elicitation: ChatElicitation): void => {
+      if (!response.writableEnded) {
+        response.write(`event: elicitation\ndata: ${JSON.stringify(elicitation)}\n\n`);
+      }
+    };
+    const writeElicitationSettled = (settled: { id: string }): void => {
+      if (!response.writableEnded) {
+        response.write(`event: elicitation_settled\ndata: ${JSON.stringify(settled)}\n\n`);
+      }
+    };
+    const unsubscribe = chatGateway.subscribeEvents
+      ? chatGateway.subscribeEvents(current, {
+          onMessage: writeMessage,
+          onState: writeState,
+          onElicitation: writeElicitation,
+          onElicitationSettled: writeElicitationSettled,
+        })
+      : chatGateway.subscribe(current, writeMessage);
     const heartbeat = setInterval(() => {
       if (!response.writableEnded) response.write(": heartbeat\n\n");
     }, 20_000);
@@ -627,6 +699,31 @@ export default function createApp({
     }
   });
 
+  app.post("/chat/elicitations/:elicitationId", async (request, response) => {
+    const current = member(response);
+    if (!chatGateway.resolveElicitation) {
+      throw new NotFoundError();
+    }
+    const rawId =
+      typeof request.params.elicitationId === "string" ? request.params.elicitationId.trim() : "";
+    if (!rawId) {
+      throw new NotFoundError();
+    }
+    const bodyRecord =
+      request.body && typeof request.body === "object" && !Array.isArray(request.body)
+        ? (request.body as Record<string, unknown>)
+        : {};
+    const resolved = await chatGateway.resolveElicitation(current, rawId, bodyRecord);
+    if (request.accepts(["html", "json"]) === "json") {
+      response.status(200).json(resolved);
+      return;
+    }
+    if (resolved.action === "accept") {
+      await waitForActorTurnIdle(chatGateway, current);
+    }
+    response.redirect(303, "/chat");
+  });
+
   app.post("/chat", async (request, response) => {
     const current = member(response);
     const after = typeof request.body?.after === "string" ? request.body.after.trim() : null;
@@ -634,7 +731,7 @@ export default function createApp({
     if (request.accepts(["html", "json"]) === "json") {
       const messages = after
         ? (await chatGateway.history(current, { after })).messages
-        : [turn.memberMessage, turn.avatarMessage];
+        : (turn.messages ?? [turn.memberMessage, turn.avatarMessage]);
       response.status(201).json({ ...turn, messages });
       return;
     }

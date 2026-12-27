@@ -896,6 +896,7 @@ export default class Planner {
         const definition: Record<string, unknown> = {
           rule: encoded.rule,
           sticky: encoded.sticky,
+          ...(encoded.ephemeral ? { ephemeral: true } : {}),
           title: row.title,
           ...(row.note ? { description: row.note } : {}),
           owner: ownerUri,
@@ -1558,6 +1559,7 @@ export default class Planner {
     const definition: Record<string, unknown> = {
       rule: encoded.rule,
       sticky: encoded.sticky,
+      ...(encoded.ephemeral ? { ephemeral: true } : {}),
       title,
       ...(note ? { description: note } : {}),
       owner: assigner.uri,
@@ -1663,6 +1665,7 @@ export default class Planner {
     const definition: Record<string, unknown> = {
       rule: encoded.rule,
       sticky: encoded.sticky,
+      ...(encoded.ephemeral ? { ephemeral: true } : {}),
       title,
       ...(note ? { description: note } : {}),
       owner: existing.assigner.uri,

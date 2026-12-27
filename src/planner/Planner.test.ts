@@ -291,19 +291,18 @@ describe("Planner", () => {
       recurrence: { repeat: "once", interval: 1, weekdays: [] },
     });
 
-    const agedOutInspection = await planner.getTask(completedYesterday.id, { admin: true });
-    assert.equal(agedOutInspection.occursToday, false);
-    assert.equal(agedOutInspection.verifiedToday, false);
-    assert.equal(agedOutInspection.lastCompletedOn, "2026-08-22");
-    assert.equal(agedOutInspection.currentStreak, 1);
-    assert.equal(agedOutInspection.status, "assigner-inactive");
+    await assert.rejects(
+      () => planner.getTask(completedYesterday.id, { admin: true }),
+      NotFoundError,
+      "ephemeral one-shot schedules retire automatically from workspace.schedule after completion-day midnight",
+    );
     await assert.rejects(
       () => planner.completeToday(alice.subject, completedYesterday.id),
-      InputError,
+      NotFoundError,
     );
     await assert.rejects(
       () => planner.uncompleteToday(alice.subject, completedYesterday.id),
-      InputError,
+      NotFoundError,
     );
 
     assert.deepEqual(
@@ -369,13 +368,14 @@ describe("Planner", () => {
       (await planner.listTasks({}, { admin: true })).map(({ title }) => title),
       ["Tomorrow only"],
     );
-    const inspectedQuestTomorrow = await planner.getTask(partialPlay.id, { admin: true });
-    assert.equal(inspectedQuestTomorrow.occursToday, false);
-    assert.equal(inspectedQuestTomorrow.verifiedToday, false);
-    assert.equal(inspectedQuestTomorrow.lastCompletedOn, TODAY);
+    await assert.rejects(
+      () => planner.getTask(partialPlay.id, { admin: true }),
+      NotFoundError,
+      "completed ephemeral one-shot Play schedules retire automatically at midnight",
+    );
     assert.equal(
-      inspectedQuestTomorrow.play?.cards[1]?.response,
-      "Owls fly silently thanks to serrated wing feathers.",
+      (await plurnk.listSchedules()).some((entry) => entry.alias === partialPlay.id),
+      false,
     );
   });
 
@@ -938,10 +938,12 @@ describe("Planner", () => {
       (await planner.listTasks()).map((task) => task.title),
       ["Mother's Day card"],
     );
-    const resolvedCount = await planner.getTask(countTask.id);
-    const resolvedUntil = await planner.getTask(untilTask.id);
-    assert.equal(resolvedCount.occursToday, false);
-    assert.equal(resolvedUntil.occursToday, false);
+    await assert.rejects(() => planner.getTask(countTask.id), NotFoundError);
+    await assert.rejects(() => planner.getTask(untilTask.id), NotFoundError);
+    assert.deepEqual(
+      (await plurnk.listSchedules()).map((entry) => entry.alias),
+      [mothersDay.id],
+    );
 
     currentNow = new Date("2027-05-09T16:00:00.000Z");
     assert.deepEqual(
@@ -999,17 +1001,15 @@ describe("Planner", () => {
       (await planner.listTasks()).map((task) => task.title),
       ["Clean desk"],
     );
-    const expired = await planner.getTask(singleDay.id);
-    assert.equal(expired.occursToday, false);
-    assert.equal(expired.recurrence.repeat, "single-day");
-
-    const promoted = await planner.updateTask(
-      singleDay.id,
-      { recurrence: { repeat: "daily" } },
-      { actorSubject: alice.subject },
+    await assert.rejects(
+      () => planner.getTask(singleDay.id),
+      NotFoundError,
+      "uncompleted ephemeral single-day schedules retire automatically at midnight",
     );
-    assert.equal(promoted.rrule, "FREQ=DAILY");
-    assert.equal(promoted.occursToday, true);
+    assert.equal(
+      (await plurnk.listSchedules()).some((entry) => entry.alias === singleDay.id),
+      false,
+    );
   });
 
   test("stores optional plain-text task notes visible to assigner and assignee without resetting progress", async () => {
@@ -1140,6 +1140,11 @@ describe("Planner", () => {
     assert.equal(
       (await planner.listTasks()).some((task) => task.id === boundedSticky.id),
       false,
+    );
+    assert.equal(
+      (await plurnk.listSchedules()).some((entry) => entry.alias === boundedSticky.id),
+      false,
+      "terminal bounded sticky schedule retires automatically from workspace.schedule at midnight",
     );
 
     await assert.rejects(

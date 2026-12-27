@@ -115,7 +115,6 @@ describe("composed application", () => {
   let server: Server;
   let stopSessionStore: () => void;
   let baseUrl: string;
-  let chatMediaDir: string;
   let extraSkillsDir: string;
 
   async function restartWithIdentity(
@@ -140,7 +139,6 @@ describe("composed application", () => {
     await planner.synchronizeRoster(config.rosterSubjects);
     const composed = createApp({
       asset: (path) => `/${path}`,
-      chatMediaDir,
       config,
       db,
       identityProvider: provider,
@@ -154,7 +152,6 @@ describe("composed application", () => {
   }
 
   beforeEach(async () => {
-    chatMediaDir = await mkdtemp(join(tmpdir(), "funishments-media-"));
     extraSkillsDir = await mkdtemp(join(tmpdir(), "funishments-skills-"));
     await mkdir(join(extraSkillsDir, "botany", "figures"), { recursive: true });
     await writeFile(
@@ -196,7 +193,6 @@ describe("composed application", () => {
     });
     const composed = createApp({
       asset: (path) => `/${path}`,
-      chatMediaDir,
       config,
       db,
       identityProvider: null,
@@ -212,7 +208,6 @@ describe("composed application", () => {
     stopSessionStore();
     await close(server);
     await db.close();
-    await rm(chatMediaDir, { recursive: true, force: true });
     await rm(extraSkillsDir, { recursive: true, force: true });
   });
 
@@ -260,15 +255,27 @@ describe("composed application", () => {
         Accept: "application/json",
         "Content-Type": "application/x-www-form-urlencoded",
       },
-      body: formBody({ _csrf: csrf(aliceHtml), after: "0", message: "ping" }),
+      body: formBody({ _csrf: csrf(aliceHtml), message: "ping" }),
     });
     assert.equal(chatTurnResponse.status, 201);
     assert.deepEqual(await chatTurnResponse.json(), {
-      memberMessage: { id: "1", sender: "member", text: "ping", html: "<p>ping</p>" },
-      avatarMessage: { id: "2", sender: "avatar", text: "pong", html: "<p>pong</p>" },
+      memberMessage: {
+        id: "1",
+        cursor: "1",
+        sender: "member",
+        text: "ping",
+        html: "<p>ping</p>",
+      },
+      avatarMessage: {
+        id: "2",
+        cursor: "2",
+        sender: "avatar",
+        text: "pong",
+        html: "<p>pong</p>",
+      },
       messages: [
-        { id: "1", sender: "member", text: "ping", html: "<p>ping</p>" },
-        { id: "2", sender: "avatar", text: "pong", html: "<p>pong</p>" },
+        { id: "1", cursor: "1", sender: "member", text: "ping", html: "<p>ping</p>" },
+        { id: "2", cursor: "2", sender: "avatar", text: "pong", html: "<p>pong</p>" },
       ],
     });
     const aliceChatPage = await (await alice.request("/chat/messages")).json();
@@ -628,7 +635,6 @@ describe("composed application", () => {
         "issue_reward",
         "list_play_tasks",
         "reopen_play_card",
-        "save_chat_media",
         "set_play_deck",
       ]);
 
@@ -847,31 +853,6 @@ describe("composed application", () => {
       );
       assert.equal(listedPlayTasks.tasks.length, 2);
 
-      const mediaPayload = parseToolJson(
-        await client.callTool({
-          name: "save_chat_media",
-          arguments: {
-            filename: "fraction-pie.svg",
-            alt: "Fraction pie",
-            svg: '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10"><script>alert(1)</script><circle cx="5" cy="5" r="4"/></svg>',
-          },
-        }),
-      );
-      assert.equal(mediaPayload.url, "/chat/media/fraction-pie.svg");
-      assert.equal(mediaPayload.markdown, "![Fraction pie](/chat/media/fraction-pie.svg)");
-
-      const unauthedMedia = await fetch(new URL("/chat/media/fraction-pie.svg", baseUrl), {
-        headers: { Accept: "application/json" },
-      });
-      assert.equal(unauthedMedia.status, 401);
-
-      const authedMedia = await bob.request("/chat/media/fraction-pie.svg");
-      assert.equal(authedMedia.status, 200);
-      assert.match(authedMedia.headers.get("content-type") ?? "", /^image\/svg\+xml/);
-      const svgBody = await authedMedia.text();
-      assert.match(svgBody, /<circle cx="5" cy="5" r="4"\/>/);
-      assert.doesNotMatch(svgBody, /<script>/i);
-
       const unauthedSkillMedia = await fetch(
         new URL("/skills/media/botany/figures/leaf.svg", baseUrl),
         { headers: { Accept: "application/json" } },
@@ -881,7 +862,16 @@ describe("composed application", () => {
       const authedSkillMedia = await bob.request("/skills/media/botany/figures/leaf.svg");
       assert.equal(authedSkillMedia.status, 200);
       assert.match(authedSkillMedia.headers.get("content-type") ?? "", /^image\/svg\+xml/);
+      const skillEtag = authedSkillMedia.headers.get("etag");
+      assert.ok(skillEtag);
+      assert.ok(skillEtag.startsWith('"'));
       assert.match(await authedSkillMedia.text(), /<path d="M1 7L7 1"\/>/);
+
+      const cachedSkillMedia = await bob.request("/skills/media/botany/figures/leaf.svg", {
+        headers: { "If-None-Match": skillEtag },
+      });
+      assert.equal(cachedSkillMedia.status, 304);
+      assert.equal(cachedSkillMedia.headers.get("etag"), skillEtag);
 
       const issuedToday = parseToolJson(
         await client.callTool({
@@ -1025,91 +1015,6 @@ describe("composed application", () => {
     } finally {
       await client.close();
     }
-  });
-
-  test("Tasks and Play shells stay available when the chat gateway fails while chat endpoints fail loudly", async () => {
-    stopSessionStore();
-    await close(server);
-
-    const config = Config.from({
-      NODE_ENV: "test",
-      FUNISHMENTS_PORT: "3004",
-      FUNISHMENTS_BASE_URL: "http://127.0.0.1:3004",
-      FUNISHMENTS_DB_PATH: ":memory:",
-      FUNISHMENTS_SESSION_SECRET: SESSION_SECRET,
-      FUNISHMENTS_TEST_AUTH: "1",
-      FUNISHMENTS_ROSTER_SUBJECTS: "1001,1002",
-    });
-    const failingChatGateway = {
-      async history() {
-        throw new Error("Simulated Plurnk gateway outage");
-      },
-      async send() {
-        throw new Error("Simulated Plurnk send outage");
-      },
-      subscribe() {
-        return () => {};
-      },
-    };
-    const composed = createApp({
-      asset: (path) => `/${path}`,
-      chatGateway: failingChatGateway,
-      chatMediaDir,
-      config,
-      db,
-      identityProvider: null,
-      planner,
-    });
-    stopSessionStore = () => composed.sessionStore.stop();
-    server = createServer(composed.app);
-    baseUrl = await listen(server);
-
-    const alice = new Browser(baseUrl);
-    assert.equal((await alice.request("/__test__/signin/1001")).status, 303);
-    const aliceMember = await planner.memberBySubject("1001");
-    assert.ok(aliceMember);
-    await planner.createTask(
-      {
-        title: "Read chapter 3",
-        assigneeSubject: aliceMember.subject,
-        content: "Finished chapter 3?\n- [x] Yes",
-      },
-      { actorSubject: aliceMember.subject },
-    );
-
-    const taskResponse = await alice.request("/");
-    assert.equal(taskResponse.status, 200);
-    const taskHtml = await taskResponse.text();
-    assert.match(taskHtml, /data-page="task"/);
-    assert.match(taskHtml, /Read chapter 3/);
-    assert.match(taskHtml, /data-chat-unavailable="true"/);
-
-    const playResponse = await alice.request("/play");
-    assert.equal(playResponse.status, 200);
-    const playHtml = await playResponse.text();
-    assert.match(playHtml, /data-page="play"/);
-    assert.match(playHtml, /Finished chapter 3\?/);
-
-    const chatResponse = await alice.request("/chat");
-    assert.equal(chatResponse.status, 200);
-    const chatHtml = await chatResponse.text();
-    assert.match(chatHtml, /data-page="chat"/);
-    assert.match(chatHtml, /Chat with Assistant is temporarily unavailable/);
-
-    const historyApi = await alice.request("/chat/messages", {
-      headers: { Accept: "application/json" },
-    });
-    assert.equal(historyApi.status, 500);
-
-    const sendApi = await alice.request("/chat", {
-      method: "POST",
-      headers: {
-        Accept: "application/json",
-        "Content-Type": "application/x-www-form-urlencoded",
-      },
-      body: formBody({ _csrf: csrf(chatHtml), message: "hello?" }),
-    });
-    assert.equal(sendApi.status, 500);
   });
 
   test("serves authenticated recurrence previews and persists yearly ordinal and bounded rules", async () => {
@@ -1344,7 +1249,6 @@ describe("composed application", () => {
       });
       const composed = createApp({
         asset: (path) => `/${path}`,
-        chatMediaDir,
         config: customConfig,
         db: reopenedDb,
         identityProvider: null,
@@ -1488,7 +1392,6 @@ describe("composed application", () => {
       const composed = createApp({
         asset: (path) => `/${path}`,
         chatGateway: liveChat,
-        chatMediaDir,
         config: liveConfig,
         db: liveDb,
         identityProvider: null,
@@ -1545,6 +1448,11 @@ describe("composed application", () => {
         assert.match(
           String(rawCleanSchedule?.definition.rule ?? ""),
           /^DTSTART;VALUE=DATE:\d{8}$/u,
+        );
+        assert.equal(
+          rawCleanSchedule?.definition.ephemeral,
+          true,
+          "one-shot obligations stamp ephemeral: true on real Plurnk workspace.schedule (#1805)",
         );
         assert.match(
           rawCleanSchedule?.detail?.text ?? "",
@@ -1619,7 +1527,115 @@ describe("composed application", () => {
         );
         assert.equal(authedEntry.status, 200);
         assert.match(authedEntry.headers.get("content-type") ?? "", /^image\/svg\+xml/);
+        const entryEtag = authedEntry.headers.get("etag");
+        assert.ok(entryEtag, "workspace:/// entry proxy returns ETag");
         assert.match(await authedEntry.text(), /<rect width="4" height="4"\/>/);
+
+        const cachedEntry = await bob.request(
+          "/chat/entries?target=workspace%3A%2F%2F%2Fcharts%2Fprogress.svg",
+          { headers: { "If-None-Match": entryEtag } },
+        );
+        assert.equal(cachedEntry.status, 304);
+
+        // Verify #1808 regression on real non-`session1` session ("assistant"):
+        // sending a chat turn preserves a single canonical UUID messageId across `send` and `history`
+        // without duplicating the member bubble!
+        const nonSessionOneTurn = await liveChat.send(bobMember, "Check #1808 canonical messageId");
+        const bobHistoryAfterSend = await liveChat.history(bobMember);
+        const matchingMemberMessages = bobHistoryAfterSend.messages.filter(
+          (m) => m.sender === "member" && m.text === "Check #1808 canonical messageId",
+        );
+        assert.equal(
+          matchingMemberMessages.length,
+          1,
+          "non-session1 chat history never duplicates user message bubbles (#1808)",
+        );
+        assert.equal(matchingMemberMessages[0]?.id, nonSessionOneTurn.memberMessage.id);
+        assert.ok(matchingMemberMessages[0]?.cursor?.startsWith("after:"));
+        const deltaAfterMember = await liveChat.history(bobMember, {
+          after: matchingMemberMessages[0]?.cursor,
+        });
+        assert.equal(deltaAfterMember.messages.length, 1);
+        assert.equal(deltaAfterMember.messages[0]?.sender, "avatar");
+
+        // Verify progressive-enhancement `plurnk.question` elicitation (#5a + #5c) against real plurnk-service:
+        // Bob prompts Assistant -> Assistant parks loop on `plurnk.question` -> SSR `/chat` renders the classless
+        // elicitation form -> Alice gets 404 trying to answer Bob's question -> Bob posts answer -> loop resumes & replies!
+        plurnkDaemon.enqueueToolTurn([
+          {
+            name: "mcp",
+            arguments: {
+              server: "plurnk",
+              tool: "question",
+              aside: "asking learner to choose topic",
+              arguments: {
+                text: "Which topic should we practice next?",
+                options: ["Botany", "Astronomy"],
+              },
+            },
+          },
+        ]);
+        plurnkDaemon.enqueueToolTurn([
+          {
+            name: "done",
+            arguments: {
+              aside: "confirming selected topic",
+              text: "Awesome — Botany deck coming right up!",
+            },
+          },
+        ]);
+
+        const pendingQuestionTurn = liveChat.send(bobMember, "Ask me which topic to study!");
+        let bobElicitationId = "";
+        for (let attempt = 0; attempt < 60; attempt += 1) {
+          const snapshot = await liveChat.history(bobMember);
+          if (snapshot.elicitations && snapshot.elicitations.length > 0) {
+            bobElicitationId = snapshot.elicitations[0]?.id ?? "";
+            break;
+          }
+          await new Promise((r) => setTimeout(r, 50));
+        }
+        assert.ok(bobElicitationId, "real plurnk.question gate surfaced on Bob's actor history");
+
+        const bobChatWithQuestion = await (await bob.request("/chat")).text();
+        assert.match(bobChatWithQuestion, /Which topic should we practice next\?/u);
+        assert.match(bobChatWithQuestion, /data-elicitation-id="/u);
+        assert.match(bobChatWithQuestion, /value="Botany"/u);
+        assert.match(bobChatWithQuestion, /data-elicitation-dismiss/u);
+        assert.doesNotMatch(bobChatWithQuestion, /\bclass=/iu);
+
+        const aliceChatWhileBobAsked = await (await alice.request("/chat")).text();
+        assert.doesNotMatch(
+          aliceChatWhileBobAsked,
+          /Which topic should we practice next\?/u,
+          "Alice never sees Bob's actor-scoped plurnk.question elicitation",
+        );
+        const aliceCrossAttempt = await alice.request(
+          `/chat/elicitations/${encodeURIComponent(bobElicitationId)}`,
+          {
+            method: "POST",
+            headers: {
+              Accept: "application/json",
+              "Content-Type": "application/x-www-form-urlencoded",
+            },
+            body: formBody({ _csrf: csrf(aliceChatWhileBobAsked), field_answer: "Astronomy" }),
+          },
+        );
+        assert.equal(aliceCrossAttempt.status, 404);
+
+        const bobAnswerRes = await bob.request(
+          `/chat/elicitations/${encodeURIComponent(bobElicitationId)}`,
+          {
+            method: "POST",
+            headers: { "Content-Type": "application/x-www-form-urlencoded" },
+            body: formBody({ _csrf: csrf(bobChatWithQuestion), field_answer: "Botany" }),
+          },
+        );
+        assert.equal(bobAnswerRes.status, 303);
+        assert.equal(bobAnswerRes.headers.get("location"), "/chat");
+
+        const settledTurn = await pendingQuestionTurn;
+        assert.match(settledTurn.avatarMessage.text, /Botany deck coming right up!/u);
       } finally {
         composed.sessionStore.stop();
         await close(liveServer);
@@ -1738,6 +1754,22 @@ describe("composed application", () => {
         FUNISHMENTS_PLURNK_PERSONA: "coach",
         FUNISHMENTS_ROSTER_SUBJECTS: "1001,1002",
       });
+      assert.equal(liveConfig.agent.username, "coach");
+      assert.equal(liveConfig.agent.displayName, "Coach");
+
+      // Boot validation (#8): missing workspace persona fails fast with a clear InputError!
+      const missingPersonaWorkspace = new AcpPlurnkWorkspace({
+        client: plurnkClient,
+        cwd: projectDir,
+        roots: liveConfig.plurnk.roots,
+        persona: "nonexistent-persona",
+        timeZone: "UTC",
+      });
+      await assert.rejects(
+        () => missingPersonaWorkspace.ensureReady(),
+        /FUNISHMENTS_PLURNK_PERSONA 'nonexistent-persona' was not found/u,
+      );
+
       const plurnkWorkspace = new AcpPlurnkWorkspace({
         client: plurnkClient,
         cwd: projectDir,
@@ -1778,7 +1810,6 @@ describe("composed application", () => {
       const composed = createApp({
         asset: (path) => `/${path}`,
         chatGateway: liveChat,
-        chatMediaDir,
         config: liveConfig,
         db: liveDb,
         identityProvider: null,

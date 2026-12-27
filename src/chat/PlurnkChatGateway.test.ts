@@ -4,7 +4,7 @@ import { createServer, type IncomingMessage, type Server } from "node:http";
 import type { Duplex } from "node:stream";
 import { describe, test } from "node:test";
 import { Problems } from "@plurnk/plurnk-contracts";
-import { InputError } from "../errors.ts";
+import { InputError, NotFoundError } from "../errors.ts";
 import type { Member } from "../planner/Planner.ts";
 import PlurnkChatGateway, {
   actorIdForMember,
@@ -210,9 +210,12 @@ async function startMockPlurnkServer(
   close: () => Promise<void>;
   connectionCount: () => number;
   dropAllSockets: () => void;
+  elicitationResponses: () => Array<{ id: number; result: unknown }>;
+  emitElicitation: (id: number, params: Record<string, unknown>) => void;
   emitHibernatingAndDrop: () => void;
   httpMessageQueries: string[];
   permissionApprovals: () => number;
+  permissionRejections: () => number;
   prompts: PromptRecord[];
   pushHistory: (entry: MockHistoryEntry) => void;
   replayCount: () => number;
@@ -220,17 +223,18 @@ async function startMockPlurnkServer(
   setNextBehavior: (
     behavior: "normal" | "wait-then-done" | "provider-error" | "multi-actor-broadcast",
   ) => void;
-  truncateHistoryToTail: (count: number) => void;
 }> {
   const prompts: PromptRecord[] = [];
   const resumes: ResumeRecord[] = [];
   const httpMessageQueries: string[] = [];
+  const elicitationResults: Array<{ id: number; result: unknown }> = [];
   const history: MockHistoryEntry[] = [...initialHistory];
   const sockets = new Set<Duplex>();
   const socketSessionIds = new Map<Duplex, string>();
   let connections = 0;
   let replays = 0;
   let approvals = 0;
+  let rejections = 0;
   let seq = 0;
   let loopSeq = initialHistory.reduce(
     (highest, entry, index) => Math.max(highest, loopOfEntry(entry, index)),
@@ -253,6 +257,30 @@ async function startMockPlurnkServer(
 
   const server: Server = createServer((req, res) => {
     const url = new URL(req.url ?? "/", `http://127.0.0.1:${boundPort}`);
+    if (req.method === "GET" && url.pathname === "/acp/2/entries") {
+      const target = url.searchParams.get("target") ?? "";
+      if (target !== "workspace:///charts/streak.svg") {
+        res.writeHead(404, { "content-type": "application/problem+json" });
+        res.end(JSON.stringify({ status: 404, detail: "Not found" }));
+        return;
+      }
+      const etag = '"rev-streak-1"';
+      const ifNoneMatch = req.headers["if-none-match"];
+      if (typeof ifNoneMatch === "string" && ifNoneMatch.includes("rev-streak-1")) {
+        res.writeHead(304, { etag, "x-plurnk-revision": "rev-streak-1" });
+        res.end();
+        return;
+      }
+      res.writeHead(200, {
+        "content-type": "image/svg+xml",
+        etag,
+        "x-plurnk-revision": "rev-streak-1",
+      });
+      res.end(
+        '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 4 4"><rect width="4" height="4"/></svg>',
+      );
+      return;
+    }
     if (
       req.method === "GET" &&
       (url.pathname === "/acp/2/assistant/messages" || url.pathname === "/acp/2/9/messages")
@@ -261,24 +289,43 @@ async function startMockPlurnkServer(
       const actor = url.searchParams.get("actor")?.trim() ?? null;
       const beforeLoopRaw = url.searchParams.get("before");
       const beforeLoop = beforeLoopRaw ? Number(beforeLoopRaw) : Number.POSITIVE_INFINITY;
+      const afterLoopRaw = url.searchParams.get("after");
+      const afterLoop = afterLoopRaw ? Number(afterLoopRaw) : 0;
+      const afterCursorRaw = url.searchParams.get("afterCursor");
       const limitLoops = Number(url.searchParams.get("limit") ?? String(defaultLoopLimit));
 
       const filtered = history
-        .map((entry, index) => ({ entry, loop: loopOfEntry(entry, index) }))
-        .filter(({ entry, loop }) => {
+        .map((entry, index) => ({
+          entry,
+          loop: loopOfEntry(entry, index),
+          coord: entry.coordinate ?? `${loopOfEntry(entry, index)}/1/${index + 1}`,
+        }))
+        .filter(({ entry, loop, coord }) => {
           if (loop >= beforeLoop) return false;
+          if (loop <= afterLoop) return false;
+          if (afterCursorRaw?.startsWith("after:")) {
+            if (compareCoordinates(coord, afterCursorRaw.slice("after:".length)) <= 0) return false;
+          } else if (afterCursorRaw?.startsWith("before:")) {
+            if (compareCoordinates(coord, afterCursorRaw.slice("before:".length)) >= 0)
+              return false;
+          }
           return actor ? entryMatchesActor(entry, actor) : true;
         });
 
       const distinctLoops = [...new Set(filtered.map(({ loop }) => loop))].sort((a, b) => a - b);
-      const selectedLoops = new Set(distinctLoops.slice(-limitLoops));
+      const selectedLoops = new Set(
+        afterCursorRaw || afterLoopRaw
+          ? distinctLoops.slice(0, limitLoops)
+          : distinctLoops.slice(-limitLoops),
+      );
       const pageEntries = filtered
         .filter(({ loop }) => selectedLoops.has(loop))
         .map(({ entry }) => toSessionUpdatePayload(entry));
 
       const oldestSelectedLoop =
         selectedLoops.size > 0 ? Math.min(...selectedLoops) : Number.POSITIVE_INFINITY;
-      const hasOlder = distinctLoops.some((loop) => loop < oldestSelectedLoop);
+      const hasOlder =
+        !afterCursorRaw && !afterLoopRaw && distinctLoops.some((loop) => loop < oldestSelectedLoop);
       const historyLinks: Record<string, string> = {};
       if (hasOlder && Number.isFinite(oldestSelectedLoop)) {
         const olderUrl = new URL(url.toString());
@@ -331,7 +378,22 @@ async function startMockPlurnkServer(
 
     attachWsFrameReader(socket, (message) => {
       if (message.method === undefined && message.id === 99) {
-        approvals += 1;
+        const result = message.result as {
+          outcome?: { outcome?: string; optionId?: string };
+        } | null;
+        const outcome = result?.outcome;
+        if (
+          outcome?.outcome === "selected" &&
+          (outcome.optionId === "allow_once" || outcome.optionId === "allow_always")
+        ) {
+          approvals += 1;
+        } else {
+          rejections += 1;
+        }
+        return;
+      }
+      if (message.method === undefined && typeof message.id === "number" && message.id >= 500) {
+        elicitationResults.push({ id: message.id, result: message.result });
         return;
       }
       if (message.method === "initialize") {
@@ -466,7 +528,7 @@ async function startMockPlurnkServer(
         const actorHandle = actorProfile?.handle ?? null;
         const messageId = params._meta?.plurnk?.messageId ?? `m_${++seq}`;
         const currentLoop = ++loopSeq;
-        const userCoord = `${currentLoop}/1/1`;
+        const userCoord = `${currentLoop}/1/${++seq}`;
         const sourceUri = actorProfile
           ? `acp://${encodeURIComponent(actorProfile.id)}/sessions/assistant/messages/${encodeURIComponent(messageId)}`
           : undefined;
@@ -481,7 +543,10 @@ async function startMockPlurnkServer(
           params: {
             sessionId: boundSessionId,
             title: "Approve tool call",
-            options: [{ optionId: "allow_once", name: "Allow once", kind: "allow_once" }],
+            options: [
+              { optionId: "allow_once", name: "Allow once", kind: "allow_once" },
+              { optionId: "reject_once", name: "Reject once", kind: "reject_once" },
+            ],
           },
         });
 
@@ -767,6 +832,22 @@ async function startMockPlurnkServer(
     dropAllSockets: () => {
       for (const socket of sockets) socket.destroy();
     },
+    elicitationResponses: () => [...elicitationResults],
+    emitElicitation: (id: number, params: Record<string, unknown>) => {
+      for (const socket of sockets) {
+        const boundSessionId = socketSessionIds.get(socket) ?? "2#assistant";
+        sendWsText(socket, {
+          jsonrpc: "2.0",
+          id,
+          method: "elicitation/create",
+          params: {
+            scope: "session",
+            sessionId: boundSessionId,
+            ...params,
+          },
+        });
+      }
+    },
     emitHibernatingAndDrop: () => {
       for (const socket of [...sockets]) {
         const boundSessionId = socketSessionIds.get(socket) ?? "assistant";
@@ -793,6 +874,7 @@ async function startMockPlurnkServer(
     },
     httpMessageQueries,
     permissionApprovals: () => approvals,
+    permissionRejections: () => rejections,
     prompts,
     pushHistory: (entry: MockHistoryEntry) => {
       history.push(entry);
@@ -801,11 +883,6 @@ async function startMockPlurnkServer(
     resumes,
     setNextBehavior: (behavior) => {
       nextBehavior = behavior;
-    },
-    truncateHistoryToTail: (count: number) => {
-      const kept = history.slice(-count);
-      history.length = 0;
-      history.push(...kept);
     },
   };
 }
@@ -874,10 +951,16 @@ describe("PlurnkChatGateway", () => {
 
       const aliceHistory = await gateway.history(ALICE);
       assert.equal(aliceHistory.messages.length, 5);
-      const aliceAfter = await gateway.history(ALICE, { after: aliceTurn.memberMessage.id });
-      assert.equal(aliceAfter.messages.length, 4);
+      assert.ok(aliceTurn.memberMessage.cursor?.startsWith("after:"));
+      const aliceAfterCursor = await gateway.history(ALICE, {
+        after: aliceTurn.memberMessage.cursor,
+      });
+      assert.equal(aliceAfterCursor.messages.length, 4);
+      const aliceAfterIdFallback = await gateway.history(ALICE, {
+        after: aliceTurn.memberMessage.id,
+      });
+      assert.equal(aliceAfterIdFallback.messages.length, 4);
 
-      mock.truncateHistoryToTail(1);
       mock.dropAllSockets();
       await new Promise((resolveTimer) => setTimeout(resolveTimer, 50));
       const aliceHistoryAfterReconnect = await gateway.history(ALICE);
@@ -885,7 +968,12 @@ describe("PlurnkChatGateway", () => {
       assert.equal(aliceHistoryAfterReconnect.messages.length, 5);
       const bobHistory = await gateway.history(BOB);
       assert.equal(bobHistory.messages.length, 3);
-      assert.ok(mock.permissionApprovals() >= 1);
+      assert.equal(
+        mock.permissionApprovals(),
+        0,
+        "unattended web gateway never auto-approves permission requests",
+      );
+      assert.ok(mock.permissionRejections() >= 1);
     } finally {
       gateway.close();
       await mock.close();
@@ -960,14 +1048,14 @@ describe("PlurnkChatGateway", () => {
         page1.messages.map((message) => message.text),
         ["Alice question 3", "Alice answer 3"],
       );
-      assert.equal(page1.nextCursor, "alice-u-3");
+      assert.equal(page1.nextCursor, "before=3&limit=1");
 
       const page2 = await gateway.history(ALICE, { before: page1.nextCursor, limit: 2 });
       assert.deepEqual(
         page2.messages.map((message) => message.text),
         ["Alice question 2", "Alice answer 2"],
       );
-      assert.equal(page2.nextCursor, "alice-u-2");
+      assert.equal(page2.nextCursor, "before=2&limit=1");
 
       const page3 = await gateway.history(ALICE, { before: page2.nextCursor, limit: 2 });
       assert.deepEqual(
@@ -1234,7 +1322,7 @@ describe("PlurnkChatGateway", () => {
       assert.equal(mock.resumes[1]?.projection, "messages");
       assert.deepEqual(mock.resumes[1]?.replayFrom, {
         type: "_plurnk_cursor",
-        cursorId: "after:2/2/1",
+        cursorId: "after:2/2/2",
       });
       assert.deepEqual(received, ["Delta reply while asleep"]);
       assert.deepEqual(
@@ -1317,6 +1405,139 @@ describe("PlurnkChatGateway", () => {
         html,
         /src="\/chat\/entries\?target=workspace%3A%2F%2F%2Fcharts%2Fstreak\.svg"/u,
       );
+
+      const entry200 = await gateway.readWorkspaceEntry("workspace:///charts/streak.svg");
+      assert.equal(entry200?.status, 200);
+      assert.equal(entry200?.etag, '"rev-streak-1"');
+      const entry304 = await gateway.readWorkspaceEntry("workspace:///charts/streak.svg", {
+        ifNoneMatch: entry200?.etag,
+      });
+      assert.equal(entry304?.status, 304);
+      assert.equal(entry304?.etag, '"rev-streak-1"');
+    } finally {
+      gateway.close();
+      await mock.close();
+    }
+  });
+
+  test("streams actor-scoped onState thinking and resolves plurnk.question elicitations while declining unsupported schemas", async () => {
+    const mock = await startMockPlurnkServer();
+    const gateway = new PlurnkChatGateway({
+      baseUrl: mock.baseUrl,
+      workspace: "2",
+      turnTimeoutMs: 5_000,
+    });
+    try {
+      const aliceStates: boolean[] = [];
+      const aliceElicitations: string[] = [];
+      const aliceSettled: string[] = [];
+      const bobElicitations: string[] = [];
+
+      const unsubAlice = gateway.subscribeEvents(ALICE, {
+        onState: ({ thinking }) => aliceStates.push(thinking),
+        onElicitation: (elicitation) => aliceElicitations.push(elicitation.id),
+        onElicitationSettled: ({ id }) => aliceSettled.push(id),
+      });
+      const unsubBob = gateway.subscribeEvents(BOB, {
+        onElicitation: (elicitation) => bobElicitations.push(elicitation.id),
+      });
+      await gateway.actorSession.open();
+
+      mock.emitElicitation(501, {
+        mode: "form",
+        toolCallId: "int:501",
+        elicitationId: "int:501",
+        message: "Pick your **next** merit badge:",
+        requestedSchema: {
+          type: "object",
+          properties: {
+            answer: {
+              type: "string",
+              enum: ["Botany", "Astronomy"],
+            },
+          },
+          required: ["answer"],
+        },
+        _meta: {
+          plurnk: {
+            actor: "alice",
+            actorProfile: actorProfileForMember(ALICE),
+            interaction: {
+              interactionId: 501,
+              sessionId: 9,
+              loopId: 1,
+              turnId: 1,
+              recipient: "acp://operator",
+              targetActor: actorProfileForMember(ALICE),
+              request: {
+                toolName: "question",
+                mode: "form",
+                message: "Pick your **next** merit badge:",
+                requestedSchema: {
+                  type: "object",
+                  properties: {
+                    answer: {
+                      type: "string",
+                      enum: ["Botany", "Astronomy"],
+                    },
+                  },
+                  required: ["answer"],
+                },
+              },
+            },
+          },
+        },
+      });
+
+      await new Promise((r) => setTimeout(r, 30));
+      assert.deepEqual(aliceElicitations, ["501"]);
+      assert.deepEqual(bobElicitations, []);
+
+      const alicePage = await gateway.history(ALICE);
+      assert.equal(alicePage.elicitations?.length, 1);
+      assert.equal(alicePage.elicitations?.[0]?.singleTap, true);
+
+      // Cross-actor isolation: Bob cannot resolve Alice's elicitation!
+      await assert.rejects(
+        () => gateway.resolveElicitation(BOB, "501", { field_answer: "Botany" }),
+        NotFoundError,
+      );
+
+      const resolved = await gateway.resolveElicitation(ALICE, "501", {
+        field_answer: "Botany",
+      });
+      assert.deepEqual(resolved, { id: "501", action: "accept" });
+      assert.deepEqual(aliceSettled, ["501"]);
+
+      await new Promise((r) => setTimeout(r, 30));
+      assert.deepEqual(mock.elicitationResponses()[0], {
+        id: 501,
+        result: { action: "accept", content: { answer: "Botany" } },
+      });
+
+      // Unsupported `mode: "url"` elicitation is automatically declined without hanging!
+      mock.emitElicitation(502, {
+        mode: "url",
+        toolCallId: "int:502",
+        elicitationId: "int:502",
+        message: "Authorize external URL",
+        url: "https://example.test/oauth",
+        _meta: {
+          plurnk: {
+            actor: "alice",
+            actorProfile: actorProfileForMember(ALICE),
+          },
+        },
+      });
+      await new Promise((r) => setTimeout(r, 30));
+      assert.deepEqual(mock.elicitationResponses()[1], {
+        id: 502,
+        result: { action: "decline" },
+      });
+      assert.ok(aliceStates.includes(false));
+
+      unsubAlice();
+      unsubBob();
     } finally {
       gateway.close();
       await mock.close();

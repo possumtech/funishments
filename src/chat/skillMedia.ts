@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { readFile, realpath, stat } from "node:fs/promises";
 import { extname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { NotFoundError } from "../errors.ts";
@@ -23,7 +24,7 @@ export async function readSkillMediaFile(
   rawSkillName: unknown,
   rawSubpath: unknown,
   skillsDir: string | null,
-): Promise<{ bytes: Buffer; contentType: string; subpath: string }> {
+): Promise<{ bytes: Buffer; contentType: string; etag: string; subpath: string }> {
   if (!skillsDir) {
     throw new NotFoundError();
   }
@@ -72,9 +73,11 @@ export async function readSkillMediaFile(
       throw new NotFoundError();
     }
     const bytes = await readFile(canonicalFile);
+    const etag = `"${createHash("sha256").update(bytes).digest("hex")}"`;
     return {
       bytes,
       contentType,
+      etag,
       subpath,
     };
   } catch (error) {

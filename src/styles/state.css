@@ -45,9 +45,28 @@
     display: inline-flex;
   }
 
-  [data-chat]:not([data-chat-unavailable="true"]) [data-chat-unavailable-notice],
-  [data-chat]:not([data-chat-error]) [data-chat-error-notice] {
+  [data-chat]:not([data-chat-error]) [data-chat-error-notice],
+  [data-chat-elicitations]:empty {
     display: none;
+  }
+
+  [data-elicitation-choice] {
+    border-color: var(--fun-border);
+    background: var(--otm-card-background-color);
+    color: var(--otm-heading-color);
+  }
+
+  [data-elicitation-choice]:is(:hover, :focus-visible) {
+    border-color: var(--otm-primary-background);
+    background: var(--fun-surface);
+    color: var(--otm-heading-color);
+  }
+
+  [data-elicitation-dismiss],
+  [data-elicitation-dismiss]:is(:hover, :active, :focus) {
+    border-color: var(--otm-secondary-border);
+    background: var(--otm-secondary-background);
+    color: var(--otm-secondary);
   }
 
   [data-chat-message][data-sender="member"] {

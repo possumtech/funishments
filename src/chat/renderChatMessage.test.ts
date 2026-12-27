@@ -89,13 +89,26 @@ describe("renderChatMessageHtml", () => {
     );
   });
 
-  test("renders local media images from /chat/media/ and workspace-relative media/ paths", () => {
+  test("rewrites workspace:/// entry URIs to authenticated /chat/entries targets while rejecting traversal", () => {
     const html = renderChatMessageHtml(
-      "![Pie chart](/chat/media/pie.svg)\n\n![Cell diagram](media/cell.png)",
+      [
+        "![Pie chart](workspace:///charts/pie.svg)",
+        "",
+        "[Study notes](workspace:///notes/botany.md)",
+        "",
+        "![Bad](workspace:///../secret.svg)",
+      ].join("\n"),
     );
 
-    assert.match(html, /<img src="\/chat\/media\/pie\.svg" alt="Pie chart">/u);
-    assert.match(html, /<img src="\/chat\/media\/cell\.png" alt="Cell diagram">/u);
+    assert.match(
+      html,
+      /<img src="\/chat\/entries\?target=workspace%3A%2F%2F%2Fcharts%2Fpie\.svg" alt="Pie chart">/u,
+    );
+    assert.match(
+      html,
+      /<a href="\/chat\/entries\?target=workspace%3A%2F%2F%2Fnotes%2Fbotany\.md">Study notes<\/a>/u,
+    );
+    assert.doesNotMatch(html, /secret\.svg/u);
   });
 
   test("rewrites skill://<skill>/<subpath> media URIs to /skills/media/<skill>/<subpath> while stripping standalone HTML comments", () => {

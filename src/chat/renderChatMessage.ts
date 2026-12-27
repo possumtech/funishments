@@ -99,15 +99,33 @@ function encodeSubpath(subpath: string): string {
     .join("/");
 }
 
+function isSafeWorkspaceEntryPath(entryPath: string): boolean {
+  if (
+    entryPath.length === 0 ||
+    entryPath.length > 240 ||
+    entryPath.includes("..") ||
+    entryPath.includes("\\") ||
+    entryPath.includes("?") ||
+    entryPath.includes("#")
+  ) {
+    return false;
+  }
+  for (let index = 0; index < entryPath.length; index += 1) {
+    const code = entryPath.charCodeAt(index);
+    if (code <= 0x20 || code === 0x7f) return false;
+  }
+  return true;
+}
+
 function sanitizeHref(rawHref: string): string | null {
   const trimmed = rawHref.trim();
   if (!trimmed) return null;
-  const relativeMediaMatch =
-    /^(?:\.\/)?media\/([A-Za-z0-9][A-Za-z0-9._-]{0,119}\.(?:png|jpe?g|gif|webp|svg))$/iu.exec(
-      trimmed,
-    );
-  if (relativeMediaMatch?.[1]) {
-    return `/chat/media/${encodeURIComponent(relativeMediaMatch[1])}`;
+  if (trimmed.startsWith("workspace:///")) {
+    const entryPath = trimmed.slice("workspace:///".length);
+    if (isSafeWorkspaceEntryPath(entryPath)) {
+      return `/chat/entries?target=${encodeURIComponent(`workspace:///${entryPath}`)}`;
+    }
+    return null;
   }
   const skillUriMatch =
     /^skill:\/\/([a-z0-9][a-z0-9._-]{0,63})\/([A-Za-z0-9][A-Za-z0-9._/-]{0,239}\.(?:png|jpe?g|gif|webp|svg))$/iu.exec(
@@ -372,9 +390,11 @@ export function createChatMessage(
   id: string,
   sender: "member" | "avatar",
   text: string,
+  cursor?: string,
 ): ChatMessage {
   return {
     id,
+    ...(cursor !== undefined ? { cursor } : {}),
     sender,
     text,
     html: renderChatMessageHtml(text),

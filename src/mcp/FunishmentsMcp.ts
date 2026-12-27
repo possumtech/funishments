@@ -10,7 +10,6 @@ import {
 import { loadSkills, nodeSkillFiles } from "@modelcontextprotocol/server/ext/skills/node";
 import type { RequestHandler } from "express";
 import { z } from "zod";
-import { DEFAULT_CHAT_MEDIA_DIR, saveChatMedia } from "../chat/chatMedia.ts";
 import { AppError, InputError, NotFoundError } from "../errors.ts";
 import type Planner from "../planner/Planner.ts";
 import { MAX_REWARD_AMOUNT } from "../planner/Planner.ts";
@@ -343,10 +342,8 @@ function normalizeMcpStartsOn(startsOn: string | undefined, todayDate: string): 
 export async function buildFunishmentsMcpServer(
   planner: Planner,
   {
-    chatMediaDir = DEFAULT_CHAT_MEDIA_DIR,
     skillsDir = null,
   }: {
-    chatMediaDir?: string;
     skillsDir?: string | null;
   } = {},
 ): Promise<McpServer> {
@@ -684,56 +681,6 @@ export async function buildFunishmentsMcpServer(
       ),
   );
 
-  server.registerTool(
-    "save_chat_media",
-    {
-      title: "Save Play or Chat Media Image",
-      description:
-        "Save an image (.png, .jpg, .jpeg, .gif, .webp, or .svg) into the local media directory so it can be embedded in Play reading cards or chat messages as ![alt](/chat/media/<filename>). Provide one of svg, base64, or sourceUrl.",
-      annotations: {
-        readOnlyHint: false,
-        destructiveHint: false,
-        idempotentHint: true,
-      },
-      inputSchema: z.object({
-        filename: z
-          .string()
-          .min(1)
-          .max(125)
-          .describe("Target filename ending in .png, .jpg, .jpeg, .gif, .webp, or .svg."),
-        alt: z
-          .string()
-          .max(200)
-          .optional()
-          .describe("Optional alt text for the returned markdown snippet."),
-        svg: z
-          .string()
-          .optional()
-          .describe("Raw SVG markup when saving an .svg illustration or plot."),
-        base64: z
-          .string()
-          .optional()
-          .describe("Base64-encoded image bytes (with or without a data:...;base64, prefix)."),
-        sourceUrl: z
-          .string()
-          .url()
-          .optional()
-          .describe("HTTP/HTTPS image URL to download into the local media directory."),
-      }),
-    },
-    async ({ filename, alt, svg, base64, sourceUrl }) =>
-      runTool(async () =>
-        saveChatMedia({
-          mediaDir: chatMediaDir,
-          filename,
-          alt,
-          svg,
-          base64,
-          sourceUrl,
-        }),
-      ),
-  );
-
   server.registerResource(
     "funishments-play-and-rewards",
     "mcp:///play-and-rewards",
@@ -772,19 +719,15 @@ export async function buildFunishmentsMcpServer(
 }
 
 export function createFunishmentsMcpHandler({
-  chatMediaDir = DEFAULT_CHAT_MEDIA_DIR,
   planner,
   sessionSecret,
   skillsDir = null,
 }: {
-  chatMediaDir?: string;
   planner: Planner;
   sessionSecret: string;
   skillsDir?: string | null;
 }): RequestHandler {
-  const mcpHandler = createMcpHandler(() =>
-    buildFunishmentsMcpServer(planner, { chatMediaDir, skillsDir }),
-  );
+  const mcpHandler = createMcpHandler(() => buildFunishmentsMcpServer(planner, { skillsDir }));
 
   return async (request, response, next) => {
     try {

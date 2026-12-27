@@ -70,7 +70,6 @@ export interface PlurnkConfiguration {
 }
 
 export interface MediaConfiguration {
-  readonly chatMediaDir: string;
   readonly skillsDir: string | null;
 }
 
@@ -83,7 +82,7 @@ export interface LegalConfiguration {
   readonly contactEmail: string;
 }
 
-const AGENT_USERNAME_PATTERN = /^[a-z0-9][a-z0-9._-]{0,31}$/u;
+const AGENT_USERNAME_PATTERN = /^[a-z0-9][a-z0-9._-]{0,63}$/u;
 
 function required(environment: Record<string, string | undefined>, key: string): string {
   const value = environment[key]?.trim();
@@ -213,16 +212,31 @@ function parsePlurnkRoots(raw: string | null): string {
   return PLURNK_ROOT_ORDER.filter((root) => selected.has(root)).join(",");
 }
 
-function parseAgent(environment: Record<string, string | undefined>): AgentConfiguration {
+function formatPersonaDisplayName(persona: string): string {
+  const words = persona
+    .split(/[-_.]+/u)
+    .filter(Boolean)
+    .map((part) => part.charAt(0).toUpperCase() + part.slice(1));
+  return words.join(" ") || "Assistant";
+}
+
+function parseAgent(
+  environment: Record<string, string | undefined>,
+  plurnkPersona: string | null,
+): AgentConfiguration {
   const username = (
-    optional(environment, "FUNISHMENTS_AGENT_USERNAME") ?? "assistant"
+    optional(environment, "FUNISHMENTS_AGENT_USERNAME") ??
+    plurnkPersona ??
+    "assistant"
   ).toLowerCase();
   if (!AGENT_USERNAME_PATTERN.test(username)) {
     throw new InputError(
-      "FUNISHMENTS_AGENT_USERNAME must be 1-32 lowercase alphanumeric, '.', '_', or '-' characters.",
+      "FUNISHMENTS_AGENT_USERNAME must be 1-64 lowercase alphanumeric, '.', '_', or '-' characters.",
     );
   }
-  const displayName = optional(environment, "FUNISHMENTS_AGENT_NAME") ?? "Assistant";
+  const displayName =
+    optional(environment, "FUNISHMENTS_AGENT_NAME") ??
+    (plurnkPersona !== null ? formatPersonaDisplayName(plurnkPersona) : "Assistant");
   if (displayName.length > 64) {
     throw new InputError("FUNISHMENTS_AGENT_NAME must be 64 characters or fewer.");
   }
@@ -320,7 +334,8 @@ export default class Config {
       };
     }
 
-    const agent = parseAgent(environment);
+    const plurnkPersona = parsePlurnkPersona(optional(environment, "FUNISHMENTS_PLURNK_PERSONA"));
+    const agent = parseAgent(environment, plurnkPersona);
     const rawPlurnkUrl = optional(environment, "FUNISHMENTS_PLURNK_URL");
     const plurnkUrl = rawPlurnkUrl ?? "http://127.0.0.1:1066";
     try {
@@ -332,12 +347,8 @@ export default class Config {
     const plurnkSession = optional(environment, "FUNISHMENTS_PLURNK_SESSION") ?? agent.username;
     const plurnkWorkspace = optional(environment, "FUNISHMENTS_PLURNK_WORKSPACE");
     const plurnkToken = optional(environment, "FUNISHMENTS_PLURNK_TOKEN");
-    const plurnkPersona = parsePlurnkPersona(optional(environment, "FUNISHMENTS_PLURNK_PERSONA"));
     const plurnkScopes = parsePlurnkScopes(optional(environment, "FUNISHMENTS_PLURNK_SCOPES"));
     const plurnkRoots = parsePlurnkRoots(optional(environment, "FUNISHMENTS_PLURNK_ROOTS"));
-    const chatMediaDir = resolve(
-      optional(environment, "FUNISHMENTS_CHAT_MEDIA_DIR") ?? resolve(plurnkCwd, "media"),
-    );
     const rawSkillsDir = optional(environment, "FUNISHMENTS_SKILLS_DIR");
     const skillsDir = rawSkillsDir ? resolve(rawSkillsDir) : null;
 
@@ -373,7 +384,6 @@ export default class Config {
         configured: rawPlurnkUrl !== null,
       }),
       media: Object.freeze({
-        chatMediaDir,
         skillsDir,
       }),
       rewards: Object.freeze({

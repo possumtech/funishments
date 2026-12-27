@@ -4,16 +4,27 @@ import {
   type ActorMessageAttachment,
   type ActorThreadMessage,
   createActorSession,
+  type ElicitationGateController,
   PlurnkAcpClient,
   type PlurnkActorSession,
 } from "@plurnk/plurnk-acp/client";
+import { isRecord } from "@plurnk/plurnk-contracts";
 import { DEFAULT_PLURNK_SCOPES } from "../Config.ts";
+import { InputError, NotFoundError } from "../errors.ts";
 import type { Member } from "../planner/Planner.ts";
 import { parsePlurnkTarget } from "../plurnk/PlurnkWorkspace.ts";
 import type ChatGateway from "./ChatGateway.ts";
-import type { ChatMessage, ChatPage, ChatTurn } from "./ChatGateway.ts";
+import type {
+  ChatElicitation,
+  ChatElicitationField,
+  ChatElicitationOption,
+  ChatMessage,
+  ChatPage,
+  ChatStreamHandlers,
+  ChatTurn,
+} from "./ChatGateway.ts";
 import { validateChatMessage } from "./LoopbackChatGateway.ts";
-import { createChatMessage } from "./renderChatMessage.ts";
+import { createChatMessage, renderChatMessageHtml } from "./renderChatMessage.ts";
 
 export const DEFAULT_COACHING_SESSION_SCOPES: readonly string[] = DEFAULT_PLURNK_SCOPES;
 
@@ -22,10 +33,15 @@ const DEFAULT_SESSION = "assistant";
 const DEFAULT_AGENT_NAME = "Assistant";
 const DEFAULT_PAGE_LIMIT = 20;
 const MAXIMUM_PAGE_LIMIT = 100;
-const MAXIMUM_PAGINATION_STEPS = 8;
+const MAXIMUM_FALLBACK_SCAN_STEPS = 4;
 const DEFAULT_TURN_TIMEOUT_MS = 120_000;
 const DEFAULT_DEDUP_WINDOW_MS = 5_000;
 const SUBJECT_PATTERN = /^[A-Za-z0-9._-]+$/u;
+const FIELD_NAME_PATTERN = /^[A-Za-z0-9_.-]{1,64}$/u;
+const REPLAY_CURSOR_RE = /^(?:before|after):[1-9]\d*\/[1-9]\d*\/[1-9]\d*$/u;
+const BARE_COORDINATE_RE = /^[1-9]\d*\/[1-9]\d*\/[1-9]\d*$/u;
+const LOOP_CURSOR_RE = /^loop:([1-9]\d*)$/u;
+const POSITIVE_INT_RE = /^[1-9]\d*$/u;
 const UNNAMED_ACTORS = new Set(["", "operator", "anonymous", "client", "owner", "_plurnk"]);
 const IMAGE_ATTACHMENT_EXT = /\.(?:png|jpe?g|gif|webp|svg)(?:[?#].*)?$/iu;
 const SKILL_URI_RE =
@@ -35,6 +51,24 @@ export interface PlurnkActorProfile {
   readonly id: string;
   readonly handle: string;
   readonly name?: string;
+}
+
+export type WorkspaceEntryReadResult =
+  | {
+      readonly status: 200;
+      readonly bytes: Buffer;
+      readonly contentType: string;
+      readonly etag: string | null;
+    }
+  | {
+      readonly status: 304;
+      readonly etag: string | null;
+    };
+
+interface ActiveElicitationRecord {
+  readonly actorId: string;
+  readonly gate: ElicitationGateController;
+  readonly elicitation: ChatElicitation;
 }
 
 export function principalForMember(member: Member): string {
@@ -118,6 +152,20 @@ function formatAttachmentMarkdown(attachment: ActorMessageAttachment): string | 
   return isImage ? `![${label}](${proxiedHref})` : `[${label}](${proxiedHref})`;
 }
 
+function cursorForThreadMessage(message: ActorThreadMessage): string | undefined {
+  if (message.coordinate && BARE_COORDINATE_RE.test(message.coordinate)) {
+    return `after:${message.coordinate}`;
+  }
+  if (
+    typeof message.loopSeq === "number" &&
+    Number.isSafeInteger(message.loopSeq) &&
+    message.loopSeq > 0
+  ) {
+    return `loop:${message.loopSeq}`;
+  }
+  return undefined;
+}
+
 function renderThreadMessage(message: ActorThreadMessage): ChatMessage | null {
   const sender = message.role === "user" ? "member" : "avatar";
   const parts: string[] = [];
@@ -134,72 +182,191 @@ function renderThreadMessage(message: ActorThreadMessage): ChatMessage | null {
   }
   const combined = parts.join("\n\n").trim();
   if (!combined) return null;
-  return createChatMessage(message.messageId, sender, combined);
+  return createChatMessage(message.messageId, sender, combined, cursorForThreadMessage(message));
 }
 
-function mergeThread(existing: ChatMessage[], incoming: ChatMessage[]): ChatMessage[] {
-  if (existing.length === 0) return [...incoming];
-  if (incoming.length === 0) return [...existing];
+function encodeOlderCursor(older: ActorHistoryPageOptions | undefined): string | null {
+  if (!older) return null;
+  const params = new URLSearchParams();
+  if (older.before !== undefined) params.set("before", String(older.before));
+  if (older.loop !== undefined) params.set("loop", String(older.loop));
+  if (older.afterCursor !== undefined) params.set("afterCursor", older.afterCursor);
+  if (older.limit !== undefined) params.set("limit", String(older.limit));
+  const encoded = params.toString();
+  return encoded.length > 0 ? encoded : null;
+}
 
-  const incomingIds = new Set(incoming.map((message) => message.id));
-  const firstSharedExistingIndex = existing.findIndex((message) => incomingIds.has(message.id));
+function parsePositiveInt(raw: string | null): number | undefined {
+  if (!raw || !POSITIVE_INT_RE.test(raw)) return undefined;
+  const value = Number(raw);
+  return Number.isSafeInteger(value) && value > 0 ? value : undefined;
+}
 
-  const merged: ChatMessage[] = [];
-  const indexById = new Map<string, number>();
-
-  const pushOrUpdate = (message: ChatMessage): void => {
-    const currentIndex = indexById.get(message.id);
-    if (currentIndex !== undefined) {
-      merged[currentIndex] = message;
-      return;
-    }
-    indexById.set(message.id, merged.length);
-    merged.push(message);
+function decodeBeforeCursor(raw: string, fallbackLimit: number): ActorHistoryPageOptions | null {
+  const directBefore = parsePositiveInt(raw);
+  if (directBefore !== undefined) {
+    return { before: directBefore, limit: fallbackLimit };
+  }
+  const params = new URLSearchParams(raw);
+  const before = parsePositiveInt(params.get("before"));
+  const loop = parsePositiveInt(params.get("loop"));
+  const limit = parsePositiveInt(params.get("limit")) ?? fallbackLimit;
+  const rawAfterCursor = params.get("afterCursor")?.trim();
+  const afterCursor =
+    rawAfterCursor && REPLAY_CURSOR_RE.test(rawAfterCursor) ? rawAfterCursor : undefined;
+  if (before === undefined && loop === undefined && afterCursor === undefined) {
+    return null;
+  }
+  return {
+    ...(before !== undefined ? { before } : {}),
+    ...(loop !== undefined ? { loop } : {}),
+    ...(afterCursor !== undefined ? { afterCursor } : {}),
+    limit,
   };
-
-  if (firstSharedExistingIndex < 0) {
-    for (const message of existing) pushOrUpdate(message);
-    for (const message of incoming) pushOrUpdate(message);
-    return merged;
-  }
-
-  for (let index = 0; index < firstSharedExistingIndex; index += 1) {
-    const message = existing[index];
-    if (message) pushOrUpdate(message);
-  }
-  for (const message of incoming) {
-    pushOrUpdate(message);
-  }
-  let lastSharedExistingIndex = -1;
-  for (let index = existing.length - 1; index >= 0; index -= 1) {
-    const message = existing[index];
-    if (message && incomingIds.has(message.id)) {
-      lastSharedExistingIndex = index;
-      break;
-    }
-  }
-  for (let index = lastSharedExistingIndex + 1; index < existing.length; index += 1) {
-    const message = existing[index];
-    if (message) pushOrUpdate(message);
-  }
-  return merged;
 }
 
-function prependOlderMessages(existing: ChatMessage[], olderPage: ChatMessage[]): ChatMessage[] {
-  if (olderPage.length === 0) return existing;
-  if (existing.length === 0) return [...olderPage];
-  const merged: ChatMessage[] = [];
-  const indexById = new Map<string, number>();
-  for (const message of [...olderPage, ...existing]) {
-    const idx = indexById.get(message.id);
-    if (idx !== undefined) {
-      merged[idx] = message;
-    } else {
-      indexById.set(message.id, merged.length);
-      merged.push(message);
+function extractChoiceOptions(schema: Record<string, unknown>): ChatElicitationOption[] | null {
+  if (Array.isArray(schema.enum)) {
+    if (schema.enum.length === 0 || schema.enum.length > 20) return null;
+    const options: ChatElicitationOption[] = [];
+    for (const entry of schema.enum) {
+      if (typeof entry !== "string" || entry.trim().length === 0) return null;
+      options.push({ value: entry, label: entry });
     }
+    return options;
   }
-  return merged;
+  const variants = Array.isArray(schema.oneOf)
+    ? schema.oneOf
+    : Array.isArray(schema.anyOf)
+      ? schema.anyOf
+      : null;
+  if (!variants || variants.length === 0 || variants.length > 20) return null;
+  const options: ChatElicitationOption[] = [];
+  for (const variant of variants) {
+    if (
+      !isRecord(variant) ||
+      typeof variant.const !== "string" ||
+      variant.const.trim().length === 0
+    ) {
+      return null;
+    }
+    const label =
+      typeof variant.title === "string" && variant.title.trim().length > 0
+        ? variant.title.trim()
+        : variant.const;
+    const description =
+      typeof variant.description === "string" && variant.description.trim().length > 0
+        ? variant.description.trim()
+        : undefined;
+    options.push({
+      value: variant.const,
+      label,
+      ...(description !== undefined ? { description } : {}),
+    });
+  }
+  return options;
+}
+
+export function projectQuestionElicitation(
+  gate: ElicitationGateController,
+): ChatElicitation | null {
+  const request = gate.request;
+  if (request.mode !== "form") return null;
+  if (
+    gate.interaction?.request.toolName !== undefined &&
+    gate.interaction.request.toolName !== "question"
+  ) {
+    return null;
+  }
+  const message = typeof request.message === "string" ? request.message.trim() : "";
+  if (!message) return null;
+  const schema = request.requestedSchema as unknown;
+  if (!isRecord(schema) || schema.type !== "object" || !isRecord(schema.properties)) {
+    return null;
+  }
+  const entries = Object.entries(schema.properties);
+  if (entries.length === 0 || entries.length > 8) return null;
+  const requiredSet = new Set(
+    Array.isArray(schema.required)
+      ? schema.required.filter((item): item is string => typeof item === "string")
+      : [],
+  );
+
+  const fields: ChatElicitationField[] = [];
+  for (const [fieldName, rawProp] of entries) {
+    if (!FIELD_NAME_PATTERN.test(fieldName) || !isRecord(rawProp)) return null;
+    const title =
+      typeof rawProp.title === "string" && rawProp.title.trim().length > 0
+        ? rawProp.title.trim()
+        : null;
+    const label =
+      title && title !== message ? title : entries.length > 1 ? (title ?? fieldName) : null;
+    const required = requiredSet.has(fieldName) || entries.length === 1;
+
+    if (rawProp.type === "boolean") {
+      fields.push({
+        name: fieldName,
+        kind: "single_select",
+        label,
+        required,
+        booleanChoice: true,
+        options: [
+          { value: "true", label: "Yes" },
+          { value: "false", label: "No" },
+        ],
+      });
+      continue;
+    }
+
+    if (rawProp.type === "string") {
+      const hasChoices =
+        rawProp.enum !== undefined || rawProp.oneOf !== undefined || rawProp.anyOf !== undefined;
+      if (hasChoices) {
+        const options = extractChoiceOptions(rawProp);
+        if (!options) return null;
+        fields.push({
+          name: fieldName,
+          kind: "single_select",
+          label,
+          required,
+          options,
+        });
+      } else {
+        fields.push({
+          name: fieldName,
+          kind: "text",
+          label,
+          required,
+          options: [],
+        });
+      }
+      continue;
+    }
+
+    if (rawProp.type === "array" && isRecord(rawProp.items) && rawProp.items.type === "string") {
+      const options = extractChoiceOptions(rawProp.items);
+      if (!options) return null;
+      const minItems = typeof rawProp.minItems === "number" ? rawProp.minItems : 1;
+      fields.push({
+        name: fieldName,
+        kind: "multi_select",
+        label,
+        required: required && minItems > 0,
+        options,
+      });
+      continue;
+    }
+
+    return null;
+  }
+
+  return {
+    id: gate.id,
+    message,
+    messageHtml: renderChatMessageHtml(message),
+    singleTap: fields.length === 1 && fields[0]?.kind === "single_select",
+    fields,
+  };
 }
 
 export function createPlurnkClient({
@@ -222,12 +389,9 @@ export function createPlurnkClient({
     fetch: fetchImpl,
     clientInfo: { name: "funishments", version: "0.1.0" },
     onPermissionRequest: async (request) => {
-      const preferred =
-        request.options.find(
-          (option) => option.kind === "allow_always" || option.kind === "allow_once",
-        ) ?? request.options[0];
-      return preferred
-        ? { outcome: { outcome: "selected", optionId: preferred.optionId } }
+      const rejectOnce = request.options.find((option) => option.kind === "reject_once");
+      return rejectOnce
+        ? { outcome: { outcome: "selected", optionId: rejectOnce.optionId } }
         : { outcome: { outcome: "cancelled" } };
     },
   });
@@ -238,14 +402,12 @@ export default class PlurnkChatGateway implements ChatGateway {
   readonly #agentName: string;
   readonly #client: PlurnkAcpClient;
   readonly #defaultLimit: number;
-  readonly #hydratedActors = new Set<string>();
-  readonly #olderCursorByActor = new Map<string, ActorHistoryPageOptions | null>();
   readonly #ownsClient: boolean;
   readonly #sessionTarget: ReturnType<typeof parsePlurnkTarget>;
-  readonly #threads = new Map<string, ChatMessage[]>();
   readonly #turnTimeoutMs: number;
   readonly #internalUnsubscribers = new Map<string, () => void>();
-  readonly #listenersByActor = new Map<string, Set<(message: ChatMessage) => void>>();
+  readonly #streamHandlersByActor = new Map<string, Set<ChatStreamHandlers>>();
+  readonly #activeGates = new Map<string, ActiveElicitationRecord>();
   #closed = false;
 
   constructor({
@@ -322,25 +484,38 @@ export default class PlurnkChatGateway implements ChatGateway {
     return this.#actorSession;
   }
 
-  async readWorkspaceEntry(target: string): Promise<{
-    bytes: Buffer;
-    contentType: string;
-    etag: string | null;
-  } | null> {
+  isThinking(member: Member): boolean {
+    const profile = actorProfileForMember(member);
+    return this.#actorSession.getState(profile).thinking;
+  }
+
+  async readWorkspaceEntry(
+    target: string,
+    { ifNoneMatch = null }: { ifNoneMatch?: string | null } = {},
+  ): Promise<WorkspaceEntryReadResult | null> {
     if (!target.startsWith("workspace:///") && !target.startsWith("skill://")) {
       return null;
     }
     try {
       const boundSessionId = await this.#actorSession.open();
+      const trimmedEtag = ifNoneMatch?.trim();
       const response = await this.#client.readEntry({
         ...(this.#sessionTarget.workspace !== undefined
           ? { workspace: this.#sessionTarget.workspace }
           : {}),
         sessionId: boundSessionId,
         target,
+        ...(trimmedEtag ? { ifNoneMatch: trimmedEtag } : {}),
       });
+      if (response.status === 304) {
+        return {
+          status: 304,
+          etag: response.etag,
+        };
+      }
       if (response.status !== 200) return null;
       return {
+        status: 200,
         bytes: Buffer.from(response.bytes),
         contentType: response.contentType,
         etag: response.etag,
@@ -357,59 +532,55 @@ export default class PlurnkChatGateway implements ChatGateway {
     const profile = actorProfileForMember(member);
     this.#ensureInternalActorSubscription(profile);
 
+    if (this.#client.hibernating !== null) {
+      await this.#client.wake();
+    }
+
     const limit = Math.min(Math.max(1, options.limit ?? this.#defaultLimit), MAXIMUM_PAGE_LIMIT);
-    const afterId = options.after?.trim() || null;
-    const beforeId = !afterId ? options.before?.trim() || null : null;
+    const afterRaw = options.after?.trim() || null;
+    const beforeRaw = !afterRaw ? options.before?.trim() || null : null;
 
-    if (
-      !this.#hydratedActors.has(profile.id) ||
-      this.#client.hibernating !== null ||
-      !this.#client.connected
-    ) {
-      if (this.#client.hibernating !== null) {
-        await this.#client.wake();
-      }
-      await this.#hydrateLatest(profile);
-    }
-
-    if (afterId) {
-      let thread = this.#threads.get(profile.id) ?? [];
-      let afterIndex = thread.findIndex((entry) => entry.id === afterId);
-      if (afterIndex < 0) {
-        await this.#hydrateLatest(profile);
-        thread = this.#threads.get(profile.id) ?? [];
-        afterIndex = thread.findIndex((entry) => entry.id === afterId);
-      }
-      const messages = afterIndex >= 0 ? thread.slice(afterIndex + 1) : thread.slice(-limit);
-      return { messages, nextCursor: null };
-    }
-
-    if (beforeId) {
-      await this.#ensureOlderLoadedBefore(profile, beforeId, limit);
-      const thread = this.#threads.get(profile.id) ?? [];
-      const beforeIndex = thread.findIndex((entry) => entry.id === beforeId);
-      if (beforeIndex <= 0) {
-        return { messages: [], nextCursor: null };
-      }
-      const startIndex = Math.max(0, beforeIndex - limit);
-      const messages = thread.slice(startIndex, beforeIndex);
-      const hasMoreOlder =
-        startIndex > 0 || (this.#olderCursorByActor.get(profile.id) ?? null) !== null;
+    if (afterRaw) {
+      const messages = await this.#readHistoryAfter(profile, afterRaw, limit);
       return {
         messages,
-        nextCursor: hasMoreOlder && messages[0] ? messages[0].id : null,
+        nextCursor: null,
+        thinking: this.#actorSession.getState(profile).thinking,
+        elicitations: this.#activeElicitationsForActor(profile.id),
       };
     }
 
-    await this.#ensureInitialCount(profile, limit);
-    const thread = this.#threads.get(profile.id) ?? [];
-    const startIndex = Math.max(0, thread.length - limit);
-    const messages = thread.slice(startIndex);
-    const hasMoreOlder =
-      startIndex > 0 || (this.#olderCursorByActor.get(profile.id) ?? null) !== null;
+    if (beforeRaw) {
+      const cursorQuery = decodeBeforeCursor(beforeRaw, limit);
+      if (!cursorQuery) {
+        const fallbackMessages = await this.#readHistoryBeforeMessageId(profile, beforeRaw, limit);
+        return {
+          ...fallbackMessages,
+          thinking: this.#actorSession.getState(profile).thinking,
+          elicitations: this.#activeElicitationsForActor(profile.id),
+        };
+      }
+      const page = await this.#actorSession.history(profile, cursorQuery);
+      const messages = page.messages
+        .map(renderThreadMessage)
+        .filter((msg): msg is ChatMessage => msg !== null);
+      return {
+        messages,
+        nextCursor: encodeOlderCursor(page.older),
+        thinking: this.#actorSession.getState(profile).thinking,
+        elicitations: this.#activeElicitationsForActor(profile.id),
+      };
+    }
+
+    const page = await this.#actorSession.history(profile, { limit });
+    const messages = page.messages
+      .map(renderThreadMessage)
+      .filter((msg): msg is ChatMessage => msg !== null);
     return {
       messages,
-      nextCursor: hasMoreOlder && messages[0] ? messages[0].id : null,
+      nextCursor: encodeOlderCursor(page.older),
+      thinking: this.#actorSession.getState(profile).thinking,
+      elicitations: this.#activeElicitationsForActor(profile.id),
     };
   }
 
@@ -418,9 +589,24 @@ export default class PlurnkChatGateway implements ChatGateway {
     const profile = actorProfileForMember(member);
     this.#ensureInternalActorSubscription(profile);
 
-    const result = await this.#actorSession.send(profile, text, {
-      signal: AbortSignal.timeout(this.#turnTimeoutMs),
+    const observedMemberCursors = new Map<string, string>();
+    const unsubCapture = this.#actorSession.subscribe(profile, {
+      onMessage: (rawMessage) => {
+        if (rawMessage.role === "user") {
+          const cursor = cursorForThreadMessage(rawMessage);
+          if (cursor) observedMemberCursors.set(rawMessage.messageId, cursor);
+        }
+      },
     });
+
+    let result: Awaited<ReturnType<PlurnkActorSession["send"]>>;
+    try {
+      result = await this.#actorSession.send(profile, text, {
+        signal: AbortSignal.timeout(this.#turnTimeoutMs),
+      });
+    } finally {
+      unsubCapture();
+    }
 
     if (
       result.problem ||
@@ -433,45 +619,153 @@ export default class PlurnkChatGateway implements ChatGateway {
       );
     }
 
-    const memberMessage = createChatMessage(result.messageId, "member", text);
+    const memberMessage = createChatMessage(
+      result.messageId,
+      "member",
+      text,
+      observedMemberCursors.get(result.messageId),
+    );
     const renderedReplies = result.replies
       .map(renderThreadMessage)
       .filter((msg): msg is ChatMessage => msg !== null);
     const avatarMessage =
       renderedReplies.at(-1) ?? createChatMessage(`${result.messageId}:done`, "avatar", "");
 
-    const existing = this.#threads.get(profile.id) ?? [];
-    const additions = [memberMessage, ...(avatarMessage.text.length > 0 ? renderedReplies : [])];
-    this.#threads.set(profile.id, mergeThread(existing, additions));
-
     return {
       memberMessage,
       avatarMessage,
+      messages: [memberMessage, ...(avatarMessage.text.length > 0 ? renderedReplies : [])],
     };
   }
 
   subscribe(member: Member, listener: (message: ChatMessage) => void): () => void {
+    return this.subscribeEvents(member, { onMessage: listener });
+  }
+
+  subscribeEvents(member: Member, handlers: ChatStreamHandlers): () => void {
     if (this.#closed) return () => {};
     const profile = actorProfileForMember(member);
     this.#ensureInternalActorSubscription(profile);
 
-    let set = this.#listenersByActor.get(profile.id);
+    let set = this.#streamHandlersByActor.get(profile.id);
     if (!set) {
       set = new Set();
-      this.#listenersByActor.set(profile.id, set);
+      this.#streamHandlersByActor.set(profile.id, set);
     }
-    set.add(listener);
+    set.add(handlers);
+
+    try {
+      handlers.onState?.({ thinking: this.#actorSession.getState(profile).thinking });
+    } catch {
+      // Handler errors never break subscription registration.
+    }
+    if (handlers.onElicitation) {
+      for (const elicitation of this.#activeElicitationsForActor(profile.id)) {
+        try {
+          handlers.onElicitation(elicitation);
+        } catch {
+          // Handler errors never break subscription registration.
+        }
+      }
+    }
+
     void this.#actorSession.open().catch(() => undefined);
 
     return () => {
-      const current = this.#listenersByActor.get(profile.id);
+      const current = this.#streamHandlersByActor.get(profile.id);
       if (current) {
-        current.delete(listener);
+        current.delete(handlers);
         if (current.size === 0) {
-          this.#listenersByActor.delete(profile.id);
+          this.#streamHandlersByActor.delete(profile.id);
         }
       }
     };
+  }
+
+  async resolveElicitation(
+    member: Member,
+    elicitationId: string,
+    submission: Record<string, unknown>,
+  ): Promise<{ id: string; action: "accept" | "cancel" }> {
+    const profile = actorProfileForMember(member);
+    this.#ensureInternalActorSubscription(profile);
+    await this.#actorSession.open();
+
+    const trimmedId = elicitationId.trim();
+    const record = this.#activeGates.get(trimmedId);
+    if (!record || record.actorId !== profile.id || record.gate.settled) {
+      throw new NotFoundError("That question is no longer active.");
+    }
+
+    const rawAction = typeof submission._action === "string" ? submission._action.trim() : "";
+    if (rawAction === "cancel") {
+      this.#settleGateRecord(record.gate.id);
+      record.gate.cancel();
+      return { id: record.gate.id, action: "cancel" };
+    }
+
+    const content: Record<string, string | boolean | string[]> = {};
+    for (const field of record.elicitation.fields) {
+      const rawValue = submission[`field_${field.name}`];
+      if (field.kind === "single_select") {
+        const value = typeof rawValue === "string" ? rawValue.trim() : "";
+        if (!value) {
+          if (field.required) {
+            throw new InputError("Please choose an option.");
+          }
+          continue;
+        }
+        const matched = field.options.some((option) => option.value === value);
+        if (!matched) {
+          throw new InputError("Selected option is not valid for this question.");
+        }
+        content[field.name] = field.booleanChoice ? value === "true" : value;
+        continue;
+      }
+
+      if (field.kind === "multi_select") {
+        const rawList = Array.isArray(rawValue)
+          ? rawValue
+          : typeof rawValue === "string"
+            ? [rawValue]
+            : [];
+        const allowed = new Set(field.options.map((option) => option.value));
+        const values = [
+          ...new Set(
+            rawList
+              .filter((item): item is string => typeof item === "string")
+              .map((item) => item.trim())
+              .filter((item) => item.length > 0),
+          ),
+        ];
+        if (values.some((item) => !allowed.has(item))) {
+          throw new InputError("Selected option is not valid for this question.");
+        }
+        if (field.required && values.length === 0) {
+          throw new InputError("Please select at least one option.");
+        }
+        if (values.length > 0 || field.required) {
+          content[field.name] = values;
+        }
+        continue;
+      }
+
+      const textValue = typeof rawValue === "string" ? rawValue.trim() : "";
+      if (!textValue) {
+        if (field.required) {
+          throw new InputError("Please enter an answer.");
+        }
+        continue;
+      }
+      if (textValue.length > 2000) {
+        throw new InputError("Answer must contain 2,000 characters or fewer.");
+      }
+      content[field.name] = textValue;
+    }
+
+    this.#settleGateRecord(record.gate.id);
+    record.gate.accept(content);
+    return { id: record.gate.id, action: "accept" };
   }
 
   close(): void {
@@ -481,8 +775,38 @@ export default class PlurnkChatGateway implements ChatGateway {
       off();
     }
     this.#internalUnsubscribers.clear();
-    this.#listenersByActor.clear();
+    this.#streamHandlersByActor.clear();
+    this.#activeGates.clear();
     this.#actorSession.close();
+  }
+
+  #activeElicitationsForActor(actorId: string): ChatElicitation[] {
+    const active: ChatElicitation[] = [];
+    for (const [gateId, record] of this.#activeGates.entries()) {
+      if (record.gate.settled) {
+        this.#activeGates.delete(gateId);
+        continue;
+      }
+      if (record.actorId === actorId) {
+        active.push(record.elicitation);
+      }
+    }
+    return active;
+  }
+
+  #settleGateRecord(gateId: string): void {
+    const existing = this.#activeGates.get(gateId);
+    if (!existing) return;
+    this.#activeGates.delete(gateId);
+    const listeners = this.#streamHandlersByActor.get(existing.actorId);
+    if (!listeners) return;
+    for (const handler of listeners) {
+      try {
+        handler.onElicitationSettled?.({ id: gateId });
+      } catch {
+        // Handler failures never break elicitation settlement fan-out.
+      }
+    }
   }
 
   #ensureInternalActorSubscription(profile: PlurnkActorProfile): void {
@@ -491,15 +815,55 @@ export default class PlurnkChatGateway implements ChatGateway {
       onMessage: (rawMessage) => {
         const rendered = renderThreadMessage(rawMessage);
         if (!rendered) return;
-        const current = this.#threads.get(profile.id) ?? [];
-        this.#threads.set(profile.id, mergeThread(current, [rendered]));
-        const listeners = this.#listenersByActor.get(profile.id);
+        const listeners = this.#streamHandlersByActor.get(profile.id);
         if (!listeners) return;
-        for (const listener of listeners) {
+        for (const handler of listeners) {
           try {
-            listener(rendered);
+            handler.onMessage?.(rendered);
           } catch {
             // Listener failures never break actor message fan-out.
+          }
+        }
+      },
+      onState: (state) => {
+        const listeners = this.#streamHandlersByActor.get(profile.id);
+        if (!listeners) return;
+        for (const handler of listeners) {
+          try {
+            handler.onState?.({ thinking: state.thinking });
+          } catch {
+            // Listener failures never break actor state fan-out.
+          }
+        }
+      },
+      onElicitation: (gate) => {
+        if (gate.settled) return;
+        const projected = projectQuestionElicitation(gate);
+        if (!projected) {
+          gate.decline();
+          return;
+        }
+        const isNew = !this.#activeGates.has(gate.id);
+        this.#activeGates.set(gate.id, {
+          actorId: profile.id,
+          gate,
+          elicitation: projected,
+        });
+        if (isNew) {
+          gate.onCancelled(() => {
+            this.#settleGateRecord(gate.id);
+          });
+          void gate.responsePromise.finally(() => {
+            this.#settleGateRecord(gate.id);
+          });
+        }
+        const listeners = this.#streamHandlersByActor.get(profile.id);
+        if (!listeners) return;
+        for (const handler of listeners) {
+          try {
+            handler.onElicitation?.(projected);
+          } catch {
+            // Listener failures never break actor elicitation fan-out.
           }
         }
       },
@@ -507,52 +871,88 @@ export default class PlurnkChatGateway implements ChatGateway {
     this.#internalUnsubscribers.set(profile.id, off);
   }
 
-  async #hydrateLatest(profile: PlurnkActorProfile): Promise<void> {
-    const page = await this.#actorSession.history(profile);
-    const incoming = page.messages
-      .map(renderThreadMessage)
-      .filter((msg): msg is ChatMessage => msg !== null);
-    const existing = this.#threads.get(profile.id) ?? [];
-    this.#threads.set(profile.id, mergeThread(existing, incoming));
-    if (!this.#olderCursorByActor.has(profile.id) || existing.length === 0) {
-      this.#olderCursorByActor.set(profile.id, page.older ?? null);
+  async #readHistoryAfter(
+    profile: PlurnkActorProfile,
+    afterRaw: string,
+    limit: number,
+  ): Promise<ChatMessage[]> {
+    if (REPLAY_CURSOR_RE.test(afterRaw)) {
+      const page = await this.#actorSession.history(profile, { afterCursor: afterRaw, limit });
+      return page.messages
+        .map(renderThreadMessage)
+        .filter((msg): msg is ChatMessage => msg !== null);
     }
-    this.#hydratedActors.add(profile.id);
+    if (BARE_COORDINATE_RE.test(afterRaw)) {
+      const page = await this.#actorSession.history(profile, {
+        afterCursor: `after:${afterRaw}`,
+        limit,
+      });
+      return page.messages
+        .map(renderThreadMessage)
+        .filter((msg): msg is ChatMessage => msg !== null);
+    }
+    const loopMatch = LOOP_CURSOR_RE.exec(afterRaw);
+    if (loopMatch?.[1]) {
+      const page = await this.#actorSession.history(profile, {
+        after: Number(loopMatch[1]),
+        limit,
+      });
+      return page.messages
+        .map(renderThreadMessage)
+        .filter((msg): msg is ChatMessage => msg !== null);
+    }
+    const directLoop = parsePositiveInt(afterRaw);
+    if (directLoop !== undefined) {
+      const page = await this.#actorSession.history(profile, { after: directLoop, limit });
+      return page.messages
+        .map(renderThreadMessage)
+        .filter((msg): msg is ChatMessage => msg !== null);
+    }
+
+    const collected: ChatMessage[] = [];
+    let cursor: ActorHistoryPageOptions | undefined = { limit };
+    for (let step = 0; step < MAXIMUM_FALLBACK_SCAN_STEPS && cursor; step += 1) {
+      const page = await this.#actorSession.history(profile, cursor);
+      const rendered = page.messages
+        .map(renderThreadMessage)
+        .filter((msg): msg is ChatMessage => msg !== null);
+      collected.unshift(...rendered);
+      const matchIndex = collected.findIndex((entry) => entry.id === afterRaw);
+      if (matchIndex >= 0) {
+        return collected.slice(matchIndex + 1);
+      }
+      cursor = page.older ? { ...page.older, limit } : undefined;
+    }
+    return [];
   }
 
-  async #ensureInitialCount(profile: PlurnkActorProfile, needed: number): Promise<void> {
-    for (let step = 0; step < MAXIMUM_PAGINATION_STEPS; step += 1) {
-      const thread = this.#threads.get(profile.id) ?? [];
-      const olderCursor = this.#olderCursorByActor.get(profile.id) ?? null;
-      if (thread.length >= needed || !olderCursor) return;
-      await this.#fetchOlderPage(profile, olderCursor);
-    }
-  }
-
-  async #ensureOlderLoadedBefore(
+  async #readHistoryBeforeMessageId(
     profile: PlurnkActorProfile,
     beforeId: string,
-    needed: number,
-  ): Promise<void> {
-    for (let step = 0; step < MAXIMUM_PAGINATION_STEPS; step += 1) {
-      const thread = this.#threads.get(profile.id) ?? [];
-      const beforeIndex = thread.findIndex((entry) => entry.id === beforeId);
-      const olderCursor = this.#olderCursorByActor.get(profile.id) ?? null;
-      if ((beforeIndex >= needed && beforeIndex >= 0) || !olderCursor) return;
-      await this.#fetchOlderPage(profile, olderCursor);
+    limit: number,
+  ): Promise<{ messages: ChatMessage[]; nextCursor: string | null }> {
+    const collected: ChatMessage[] = [];
+    let cursor: ActorHistoryPageOptions | undefined = { limit };
+    for (let step = 0; step < MAXIMUM_FALLBACK_SCAN_STEPS && cursor; step += 1) {
+      const page = await this.#actorSession.history(profile, cursor);
+      const rendered = page.messages
+        .map(renderThreadMessage)
+        .filter((msg): msg is ChatMessage => msg !== null);
+      collected.unshift(...rendered);
+      const matchIndex = collected.findIndex((entry) => entry.id === beforeId);
+      cursor = page.older ? { ...page.older, limit } : undefined;
+      if (matchIndex > 0) {
+        const start = Math.max(0, matchIndex - limit);
+        const slice = collected.slice(start, matchIndex);
+        return {
+          messages: slice,
+          nextCursor: start > 0 ? (slice[0]?.id ?? null) : encodeOlderCursor(page.older),
+        };
+      }
+      if (matchIndex === 0 && !cursor) {
+        return { messages: [], nextCursor: null };
+      }
     }
-  }
-
-  async #fetchOlderPage(
-    profile: PlurnkActorProfile,
-    cursor: ActorHistoryPageOptions,
-  ): Promise<void> {
-    const page = await this.#actorSession.history(profile, cursor);
-    const olderMessages = page.messages
-      .map(renderThreadMessage)
-      .filter((msg): msg is ChatMessage => msg !== null);
-    const existing = this.#threads.get(profile.id) ?? [];
-    this.#threads.set(profile.id, prependOlderMessages(existing, olderMessages));
-    this.#olderCursorByActor.set(profile.id, page.older ?? null);
+    return { messages: [], nextCursor: null };
   }
 }

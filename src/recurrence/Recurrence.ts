@@ -54,6 +54,7 @@ export interface Schedule {
 export interface PlurnkScheduleEncoding {
   rule: string;
   sticky: boolean;
+  ephemeral?: boolean;
 }
 
 export interface PlurnkDecodedSchedule extends Schedule {
@@ -299,7 +300,7 @@ export default class Recurrence {
     Recurrence.assertDate(schedule.startsOn);
     if (schedule.rrule === null) {
       const parsed = parseRule(formatDateDtstart(schedule.startsOn, timeZone), timeZone);
-      return { rule: parsed.text, sticky: true };
+      return { rule: parsed.text, sticky: true, ephemeral: true };
     }
     const normalizedRrule = normalizeLegacyDateRrule(schedule.rrule);
     const parsed = Recurrence.#parseSchedule(
@@ -308,9 +309,15 @@ export default class Recurrence {
     );
     if (isOneShotRule(parsed)) {
       const singleShot = parseRule(formatDateDtstart(schedule.startsOn, timeZone), timeZone);
-      return { rule: singleShot.text, sticky: false };
+      return { rule: singleShot.text, sticky: false, ephemeral: true };
     }
-    return { rule: parsed.text, sticky };
+    const options = parsed.rule.options();
+    const ephemeral = options.count !== undefined || options.until !== undefined;
+    return {
+      rule: parsed.text,
+      sticky,
+      ...(ephemeral ? { ephemeral: true } : {}),
+    };
   }
 
   static fromPlurnkRule(

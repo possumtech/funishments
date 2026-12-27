@@ -229,7 +229,6 @@
     font-size: 0.875rem;
   }
 
-  #chat-unavailable,
   #chat-error {
     border: 1px solid var(--fun-danger-border);
     border-radius: 0.65rem;
@@ -480,6 +479,29 @@
 
   #play-preview > ol > li > div figure,
   #play-preview > ol > li > div img {
+    border: 1px solid var(--fun-border);
+    border-radius: 0.65rem;
+    background: var(--otm-card-background-color);
+  }
+
+  #chat-elicitations > article {
+    border: 1px solid var(--fun-submitted-border);
+    border-radius: 1rem;
+    background: var(--fun-submitted-surface);
+    box-shadow: var(--fun-shadow);
+  }
+
+  #chat-elicitations > article > form fieldset {
+    border: 0;
+  }
+
+  #chat-elicitations > article > form legend {
+    color: var(--otm-heading-color);
+    font-size: 0.92rem;
+    font-weight: 600;
+  }
+
+  #chat-elicitations > article > form fieldset > label {
     border: 1px solid var(--fun-border);
     border-radius: 0.65rem;
     background: var(--otm-card-background-color);

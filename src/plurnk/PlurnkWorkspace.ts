@@ -1,6 +1,8 @@
 import { basename } from "node:path";
 import type { AcpActionTargetParams, PlurnkAcpClient } from "@plurnk/plurnk-acp/client";
 import {
+  type FunctionalityFamilyHandle,
+  type FunctionalityListResult,
   type FunctionalityOrigin,
   isRecord,
   normalizeScimUserInput,
@@ -240,8 +242,8 @@ export class AcpPlurnkWorkspace implements PlurnkWorkspace {
     const target = this.#targetParams();
     const workspaceConfig: Record<string, string> = {
       PLURNK_ACTORS_POLICY: "closed",
+      PLURNK_SERVICE_PROPOSALS: "accept",
       PLURNK_SERVICE_ROOTS: this.#roots,
-      ...(this.#persona ? { PLURNK_PERSONA: this.#persona } : {}),
     };
     let created = false;
     try {
@@ -280,16 +282,54 @@ export class AcpPlurnkWorkspace implements PlurnkWorkspace {
         await this.#client.actors.setPolicy("closed", target);
         await this.#client.action("workspace.config.set", {
           ...target,
+          key: "PLURNK_SERVICE_PROPOSALS",
+          value: "accept",
+        });
+        await this.#client.action("workspace.config.set", {
+          ...target,
           key: "PLURNK_SERVICE_ROOTS",
           value: this.#roots,
         });
-        if (this.#persona) {
-          await this.#client.action("workspace.config.set", {
-            ...target,
-            key: "PLURNK_PERSONA",
-            value: this.#persona,
-          });
+      } catch (error) {
+        mapPlurnkError(error);
+      }
+    }
+
+    if (this.#persona) {
+      let matchedPersona: { alias: string; state: string } | undefined;
+      let offset: number | undefined = 0;
+      try {
+        while (offset !== undefined && !matchedPersona) {
+          const personas: FunctionalityListResult = await this.#client.action(
+            "workspace.personas.list",
+            {
+              ...target,
+              offset,
+              limit: 100,
+            },
+          );
+          matchedPersona = personas.definitions.find((entry) => entry.alias === this.#persona);
+          offset = personas.nextOffset;
         }
+      } catch (error) {
+        mapPlurnkError(error);
+      }
+      if (!matchedPersona) {
+        throw new InputError(
+          `Configured FUNISHMENTS_PLURNK_PERSONA '${this.#persona}' was not found in workspace personas.`,
+        );
+      }
+      if (matchedPersona.state === "disabled" || matchedPersona.state === "unavailable") {
+        throw new InputError(
+          `Configured FUNISHMENTS_PLURNK_PERSONA '${this.#persona}' is ${matchedPersona.state} in workspace personas.`,
+        );
+      }
+      try {
+        await this.#client.action("workspace.config.set", {
+          ...target,
+          key: "PLURNK_PERSONA",
+          value: this.#persona,
+        });
       } catch (error) {
         mapPlurnkError(error);
       }
@@ -470,6 +510,8 @@ export class InMemoryPlurnkWorkspace implements PlurnkWorkspace {
   readonly #functionality: ScheduleFunctionality;
   readonly #reviewEvents: PlurnkScheduleReviewWakeEvent[] = [];
   readonly #sessionNames = new Set<string>(["assistant"]);
+  readonly #timers = new Map<number, { id: number; callback: () => void; at: number }>();
+  #nextTimerId = 1;
   #started = false;
 
   constructor({
@@ -487,40 +529,85 @@ export class InMemoryPlurnkWorkspace implements PlurnkWorkspace {
       this.#sessionNames.add(name);
     }
     const stateStore = new Map<number, unknown>();
-    const entryStore = new Map<number, Map<string, unknown>>();
+    const entryStore = new Map<
+      number,
+      Map<string, { readonly key: string; readonly value: unknown; readonly updatedAt: string }>
+    >();
     this.#functionality = ScheduleFunctionality.withDefaults(
       { TZ: timeZone },
       {
         clock: () => this.#clock().getTime(),
         timers: {
-          set: () => 1,
-          clear: () => {},
+          set: (callback, delayMs) => {
+            const id = this.#nextTimerId++;
+            this.#timers.set(id, {
+              id,
+              callback,
+              at: this.#clock().getTime() + delayMs,
+            });
+            return id;
+          },
+          clear: (timerHandle) => {
+            this.#timers.delete(timerHandle as number);
+          },
         },
       },
     );
-    this.#functionality.scheduler.bindHost({
-      store: {
-        read: async (ws) => stateStore.get(ws),
-        write: async (ws, value) => {
-          stateStore.set(ws, value);
-        },
+    const familyHandle: FunctionalityFamilyHandle = {
+      invoke: async (verb, params) => {
+        if (verb === "remove" && isRecord(params) && typeof params.alias === "string") {
+          this.#definitions.delete(params.alias);
+          await this.#resync();
+        }
+        return { status: 200, body: {} };
       },
-      entries: {
-        list: async (ws) =>
-          [...(entryStore.get(ws)?.entries() ?? [])].map(([key, value]) => ({ key, value })),
-        read: async (ws, key) =>
-          entryStore.get(ws)?.has(key) ? { key, value: entryStore.get(ws)?.get(key) } : null,
-        write: async (ws, key, value) => {
-          let map = entryStore.get(ws);
-          if (!map) {
-            map = new Map();
-            entryStore.set(ws, map);
-          }
-          map.set(key, value);
-        },
-        delete: async (ws, key) => entryStore.get(ws)?.delete(key) ?? false,
+      refresh: async () => {},
+    };
+    this.#functionality.attach(familyHandle, {
+      readWorkspaceEnvironment: async () => (ambient) => ({ ...ambient, TZ: timeZone }),
+      readSessionEnvironment: async () => (ambient) => ({ ...ambient, TZ: timeZone }),
+      readWorkspaceModuleState: async (ws) => stateStore.get(ws),
+      writeWorkspaceModuleState: async (ws, _owner, value) => {
+        stateStore.set(ws, value);
       },
+      listWorkspaceModuleEntries: async (ws) => [...(entryStore.get(ws)?.values() ?? [])],
+      readWorkspaceModuleEntry: async (ws, _owner, _kind, key) =>
+        entryStore.get(ws)?.get(key) ?? null,
+      writeWorkspaceModuleEntry: async (ws, _owner, _kind, key, value) => {
+        let map = entryStore.get(ws);
+        if (!map) {
+          map = new Map();
+          entryStore.set(ws, map);
+        }
+        const record = {
+          key,
+          value,
+          updatedAt: this.#clock().toISOString(),
+        };
+        map.set(key, record);
+        return record;
+      },
+      deleteWorkspaceModuleEntry: async (ws, _owner, _kind, key) =>
+        entryStore.get(ws)?.delete(key) ?? false,
     });
+  }
+
+  async #advanceTimers(): Promise<void> {
+    const now = this.#clock().getTime();
+    while (true) {
+      const due = [...this.#timers.values()]
+        .filter((timer) => timer.at <= now)
+        .sort((left, right) => left.at - right.at);
+      if (due.length === 0) break;
+      for (const timer of due) {
+        if (!this.#timers.has(timer.id)) continue;
+        this.#timers.delete(timer.id);
+        timer.callback();
+        for (let tick = 0; tick < 6; tick += 1) {
+          await Promise.resolve();
+        }
+      }
+    }
   }
 
   get reviewEvents(): readonly PlurnkScheduleReviewWakeEvent[] {
@@ -604,6 +691,7 @@ export class InMemoryPlurnkWorkspace implements PlurnkWorkspace {
 
   async listSchedules(): Promise<readonly PlurnkScheduleEntry[]> {
     await this.ensureReady();
+    await this.#advanceTimers();
     const enabled = new Map<
       string,
       { readonly definition: unknown; readonly origin?: FunctionalityOrigin }
@@ -686,6 +774,7 @@ export class InMemoryPlurnkWorkspace implements PlurnkWorkspace {
     actorSubject?: string,
   ): Promise<void> {
     await this.ensureReady();
+    await this.#advanceTimers();
     if (!SCHEDULE_ALIAS_PATTERN.test(alias)) {
       throw new InputError(`Invalid schedule alias '${alias}'.`);
     }
@@ -722,6 +811,7 @@ export class InMemoryPlurnkWorkspace implements PlurnkWorkspace {
     actorSubject?: string,
   ): Promise<void> {
     await this.ensureReady();
+    await this.#advanceTimers();
     const current = this.#definitions.get(alias);
     if (!current) {
       throw new NotFoundError(`Schedule '${alias}' was not found.`);
@@ -748,6 +838,7 @@ export class InMemoryPlurnkWorkspace implements PlurnkWorkspace {
 
   async removeSchedule(alias: string, actorSubject?: string): Promise<void> {
     await this.ensureReady();
+    await this.#advanceTimers();
     const current = this.#definitions.get(alias);
     if (!current) {
       throw new NotFoundError(`Schedule '${alias}' was not found.`);
@@ -768,6 +859,7 @@ export class InMemoryPlurnkWorkspace implements PlurnkWorkspace {
     actorSubject?: string,
   ): Promise<PlurnkScheduleStatusOutcome> {
     await this.ensureReady();
+    await this.#advanceTimers();
     const current = this.#definitions.get(alias);
     if (!current) {
       throw new NotFoundError(`Schedule '${alias}' was not found.`);

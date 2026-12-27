@@ -72,6 +72,29 @@ describe("Config", () => {
     assert.equal(config.rewards.unit, "credits");
   });
 
+  test("derives agent username, display name, and session defaults from FUNISHMENTS_PLURNK_PERSONA when omitted", () => {
+    const derived = Config.from({
+      ...VALID,
+      FUNISHMENTS_PLURNK_PERSONA: "study-coach",
+    });
+
+    assert.equal(derived.plurnk.persona, "study-coach");
+    assert.equal(derived.agent.username, "study-coach");
+    assert.equal(derived.agent.subject, "agent:study-coach");
+    assert.equal(derived.agent.displayName, "Study Coach");
+    assert.equal(derived.plurnk.session, "study-coach");
+
+    const overridden = Config.from({
+      ...VALID,
+      FUNISHMENTS_PLURNK_PERSONA: "study-coach",
+      FUNISHMENTS_AGENT_NAME: "Custom Tutor",
+      FUNISHMENTS_PLURNK_SESSION: "2#tutor",
+    });
+    assert.equal(overridden.agent.username, "study-coach");
+    assert.equal(overridden.agent.displayName, "Custom Tutor");
+    assert.equal(overridden.plurnk.session, "2#tutor");
+  });
+
   test("forbids test authentication in production", () => {
     assert.throws(() => Config.from({ ...VALID, FUNISHMENTS_TEST_AUTH: "1" }), InputError);
   });

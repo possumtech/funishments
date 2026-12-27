@@ -334,6 +334,7 @@ describe("Recurrence", () => {
     );
     assert.equal(onceEncoded.rule, "DTSTART;TZID=America/New_York;VALUE=DATE:20261221");
     assert.equal(onceEncoded.sticky, true);
+    assert.equal(onceEncoded.ephemeral, true);
     const onceDecoded = Recurrence.fromPlurnkRule(onceEncoded.rule, true, "America/New_York");
     assert.equal(onceDecoded.startsOn, "2026-12-21");
     assert.equal(onceDecoded.rrule, null);
@@ -346,6 +347,21 @@ describe("Recurrence", () => {
     );
     assert.equal(singleDayEncoded.rule, "DTSTART;TZID=America/New_York;VALUE=DATE:20261221");
     assert.equal(singleDayEncoded.sticky, false);
+    assert.equal(singleDayEncoded.ephemeral, true);
+
+    const boundedEncoded = Recurrence.toPlurnkSchedule(
+      { startsOn: "2026-12-21", rrule: "FREQ=WEEKLY;COUNT=3" },
+      false,
+      "America/New_York",
+    );
+    assert.equal(boundedEncoded.ephemeral, true);
+
+    const unboundedEncoded = Recurrence.toPlurnkSchedule(
+      { startsOn: "2026-12-21", rrule: "FREQ=DAILY" },
+      false,
+      "America/New_York",
+    );
+    assert.equal(unboundedEncoded.ephemeral, undefined);
     const singleDayDecoded = Recurrence.fromPlurnkRule(
       singleDayEncoded.rule,
       false,

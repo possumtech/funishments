@@ -18,7 +18,8 @@ function shellPageForPath(path) {
 }
 
 let chatPinnedToBottom = true;
-let chatPending = false;
+let chatPending = the("chat-pending") === "true";
+let chatSubmitInFlight = false;
 let isOffline = the("offline") === "true" || !navigator.onLine;
 let optimisticSequence = 0;
 let shellRouterActive = false;
@@ -54,6 +55,7 @@ function scrollChatToBottom() {
 function renderChatBubble(bubble, message) {
   the(bubble, {
     "message-id": message.id,
+    "message-cursor": typeof message.cursor === "string" && message.cursor ? message.cursor : null,
     sender: message.sender,
     "message-text": message.text,
   });
@@ -66,26 +68,87 @@ function renderChatBubble(bubble, message) {
   }
 }
 
-function syncLastMessageId() {
+function syncLastCursor() {
   const chatSection = $("[data-chat]");
   if (!chatSection) return;
-  const committed = $$('[data-chat-log] [data-chat-message]:not([data-optimistic="true"])').at(-1);
-  if (committed instanceof HTMLElement) {
-    const id = the(committed, "message-id");
-    if (id) the(chatSection, "last-message-id", id);
+  const committed = $$(
+    '[data-chat-log] [data-chat-message]:not([data-optimistic="true"])',
+  ).toReversed();
+  for (const node of committed) {
+    if (node instanceof HTMLElement) {
+      const cursor = the(node, "message-cursor") || the(node, "message-id");
+      if (cursor) {
+        the(chatSection, "last-cursor", cursor);
+        return;
+      }
+    }
   }
 }
 
-let chatPendingFallbackTimer = null;
-
 function setChatPending(pending) {
-  clearTimeout(chatPendingFallbackTimer);
   chatPending = Boolean(pending);
   the("chat-pending", chatPending ? "true" : null);
   syncChatDisabled();
   const form = $("[data-chat-form]");
   if (!(form instanceof HTMLFormElement)) return;
   the(form, "pending", chatPending ? "true" : null);
+}
+
+function removeElicitationCard(id) {
+  if (typeof id !== "string" || !id) return;
+  const card = $(`[data-chat-elicitations] [data-elicitation-id="${CSS.escape(id)}"]`);
+  if (card instanceof HTMLElement) {
+    card.remove();
+  }
+}
+
+async function refreshChatElicitations({ bounce = false } = {}) {
+  const container = $("[data-chat-elicitations]");
+  if (!(container instanceof HTMLElement) || isOffline) return;
+  try {
+    const response = await fetch("/chat", {
+      cache: "no-store",
+      headers: {
+        Accept: "text/html",
+        "X-Funishments-Refresh": "elicitations",
+      },
+    });
+    if (!response.ok) return;
+    const html = await response.text();
+    const parsed = new DOMParser().parseFromString(html, "text/html");
+    const nextContainer = $(parsed.body, "[data-chat-elicitations]");
+    if (nextContainer instanceof HTMLElement) {
+      container.replaceChildren(...nextContainer.childNodes);
+      the("offline", isOffline);
+      if (container.childElementCount > 0) {
+        scrollChatToBottom();
+        if (bounce) bounceToChatIfNeeded();
+      }
+    }
+  } catch {
+    // Offline or transient network error; next sync or navigation will refresh.
+  }
+}
+
+function reconcileElicitations(elicitations) {
+  if (!Array.isArray(elicitations)) return;
+  const activeIds = new Set(
+    elicitations.filter((entry) => entry && typeof entry.id === "string").map((entry) => entry.id),
+  );
+  for (const existing of $$("[data-chat-elicitations] [data-chat-elicitation]")) {
+    if (existing instanceof HTMLElement) {
+      const id = the(existing, "elicitation-id");
+      if (id && !activeIds.has(id)) {
+        existing.remove();
+      }
+    }
+  }
+  for (const id of activeIds) {
+    if (!$(`[data-chat-elicitations] [data-elicitation-id="${CSS.escape(id)}"]`)) {
+      void refreshChatElicitations({ bounce: true });
+      return;
+    }
+  }
 }
 
 function mountChatMessage(
@@ -101,9 +164,8 @@ function mountChatMessage(
     if (!optimistic) {
       the(existing, "optimistic", null);
       renderChatBubble(existing, message);
-      syncLastMessageId();
+      syncLastCursor();
       if (position === "beforeend" && message.sender === "avatar") {
-        setChatPending(false);
         const chatSection = $("[data-chat]");
         if (chatSection) the(chatSection, "chat-error", null);
       }
@@ -116,7 +178,7 @@ function mountChatMessage(
     if (pendingOptimistic) {
       the(pendingOptimistic, "optimistic", null);
       renderChatBubble(pendingOptimistic, message);
-      syncLastMessageId();
+      syncLastCursor();
       if (stickToBottom) scrollChatToBottom();
       return pendingOptimistic;
     }
@@ -125,16 +187,10 @@ function mountChatMessage(
   the(bubble, "optimistic", optimistic ? "true" : null);
   renderChatBubble(bubble, message);
   if (!optimistic) {
-    syncLastMessageId();
+    syncLastCursor();
     if (position === "beforeend" && message.sender === "avatar") {
-      setChatPending(false);
       const chatSection = $("[data-chat]");
       if (chatSection) the(chatSection, "chat-error", null);
-    } else if (position === "beforeend" && message.sender === "member") {
-      setChatPending(true);
-      chatPendingFallbackTimer = setTimeout(() => {
-        setChatPending(false);
-      }, 60_000);
     }
   }
   if (stickToBottom) scrollChatToBottom();
@@ -179,15 +235,21 @@ async function refreshTaskList() {
 async function syncChatHistory() {
   const chatSection = $("[data-chat]");
   if (!chatSection || isOffline) return;
-  const after = the(chatSection, "last-message-id") || "0";
+  const after = the(chatSection, "last-cursor") || "";
+  const url = after ? `/chat/messages?after=${encodeURIComponent(after)}` : "/chat/messages";
   try {
-    const response = await fetch(`/chat/messages?after=${encodeURIComponent(after)}`, {
+    const response = await fetch(url, {
       cache: "no-store",
       headers: { Accept: "application/json" },
     });
     if (!response.ok) return;
-    the(chatSection, "chat-unavailable", null);
     const page = await response.json();
+    if (typeof page.thinking === "boolean" && !chatSubmitInFlight) {
+      setChatPending(page.thinking);
+    }
+    if (Array.isArray(page.elicitations)) {
+      reconcileElicitations(page.elicitations);
+    }
     if (Array.isArray(page.messages)) {
       let sawAvatarMessage = false;
       let sawNewAvatarMessage = false;
@@ -202,6 +264,9 @@ async function syncChatHistory() {
           sawAvatarMessage = true;
           if (isNewAvatarMessage) sawNewAvatarMessage = true;
         }
+      }
+      if (!after && typeof page.nextCursor === "string" && page.nextCursor) {
+        the(chatSection, "before-cursor", page.nextCursor);
       }
       if (sawAvatarMessage) {
         void refreshTaskList();
@@ -226,17 +291,35 @@ function connectChatStream({ force = false, syncHistory = false } = {}) {
   chatStreamController?.abort();
   const controller = new AbortController();
   chatStreamController = controller;
-  const after = the(chatSection, "last-message-id") || "0";
+  const after = the(chatSection, "last-cursor") || "";
   if (syncHistory) void syncChatHistory();
-  sse(`/chat/stream?after=${encodeURIComponent(after)}`, {
-    types: ["message"],
+  const streamUrl = after ? `/chat/stream?after=${encodeURIComponent(after)}` : "/chat/stream";
+  sse(streamUrl, {
+    types: ["message", "state", "elicitation", "elicitation_settled"],
     signal: controller.signal,
-    onMessage(_type, message) {
-      if (message && typeof message === "object") {
-        the(chatSection, "chat-unavailable", null);
-        const isNewAvatarMessage = message.sender === "avatar" && !hasChatMessage(message.id);
-        mountChatMessage(message);
-        if (message.sender === "avatar") {
+    onMessage(type, payload) {
+      if (type === "state") {
+        if (payload && typeof payload === "object" && typeof payload.thinking === "boolean") {
+          if (!chatSubmitInFlight || payload.thinking) {
+            setChatPending(payload.thinking);
+          }
+        }
+        return;
+      }
+      if (type === "elicitation") {
+        void refreshChatElicitations({ bounce: true });
+        return;
+      }
+      if (type === "elicitation_settled") {
+        if (payload && typeof payload === "object" && typeof payload.id === "string") {
+          removeElicitationCard(payload.id);
+        }
+        return;
+      }
+      if (payload && typeof payload === "object") {
+        const isNewAvatarMessage = payload.sender === "avatar" && !hasChatMessage(payload.id);
+        mountChatMessage(payload);
+        if (payload.sender === "avatar") {
           void refreshTaskList();
           if (isNewAvatarMessage) {
             bounceToChatIfNeeded();
@@ -285,13 +368,7 @@ if ($('main > section[data-route="task"]')) {
 
 const chatLog = $("[data-chat-log]");
 if (chatLog instanceof HTMLElement) {
-  const lastInitialMessage = $$("[data-chat-log] [data-chat-message]").at(-1);
-  if (lastInitialMessage instanceof HTMLElement && the(lastInitialMessage, "sender") === "member") {
-    setChatPending(true);
-    chatPendingFallbackTimer = setTimeout(() => {
-      setChatPending(false);
-    }, 60_000);
-  }
+  setChatPending(chatPending);
   scrollChatToBottom();
   connectChatStream();
   chatLog.onscroll = () => {
@@ -559,10 +636,10 @@ on("main", "submit", "[data-chat-form]", async (event, form) => {
   if (!message) return;
   const chatSection = form.closest("[data-chat]");
   if (chatSection) the(chatSection, "chat-error", null);
-  const after = chatSection ? the(chatSection, "last-message-id") || "0" : "0";
+  const after = chatSection ? the(chatSection, "last-cursor") || "" : "";
   const body = new URLSearchParams({
     _csrf: typeof data._csrf === "string" ? data._csrf : "",
-    after,
+    ...(after ? { after } : {}),
     message,
   });
   const composer = $(form, 'textarea[name="message"]');
@@ -570,6 +647,7 @@ on("main", "submit", "[data-chat-form]", async (event, form) => {
   if (composer instanceof HTMLTextAreaElement) {
     composer.value = "";
   }
+  chatSubmitInFlight = true;
   setChatPending(true);
   const optimisticBubble = mountChatMessage(
     {
@@ -603,9 +681,12 @@ on("main", "submit", "[data-chat-form]", async (event, form) => {
       }
     } else {
       mountChatMessage(turn.memberMessage, "beforeend", { forceScroll: true });
-      mountChatMessage(turn.avatarMessage, "beforeend", { forceScroll: true });
+      if (turn.avatarMessage?.text) {
+        mountChatMessage(turn.avatarMessage, "beforeend", { forceScroll: true });
+      }
     }
   } finally {
+    chatSubmitInFlight = false;
     if (succeeded) {
       setChatPending(false);
       void refreshTaskList();
@@ -625,18 +706,51 @@ on("main", "submit", "[data-chat-form]", async (event, form) => {
         if (composer instanceof HTMLTextAreaElement && !composer.value) {
           composer.value = message;
         }
-        setChatPending(false);
-      } else if (
-        serverError ||
-        !(optimisticBubble instanceof HTMLElement) ||
-        optimisticBubble.nextElementSibling !== null
-      ) {
-        setChatPending(false);
-      } else {
-        chatPendingFallbackTimer = setTimeout(() => {
-          setChatPending(false);
-        }, 60_000);
       }
+      setChatPending(false);
+    }
+  }
+});
+
+on("main", "submit", "[data-elicitation-form]", async (event, form) => {
+  if (!(form instanceof HTMLFormElement)) return;
+  event.preventDefault();
+  if (the(form, "pending") === "true") return;
+  const submitter = event instanceof SubmitEvent ? (event.submitter ?? undefined) : undefined;
+  const formData = new FormData(form, submitter);
+  const body = new URLSearchParams();
+  for (const [key, value] of formData.entries()) {
+    if (typeof value === "string") {
+      body.append(key, value);
+    }
+  }
+  const chatSection = form.closest("[data-chat]");
+  if (chatSection) the(chatSection, "chat-error", null);
+  the(form, "pending", "true");
+  try {
+    const response = await fetch(form.action, {
+      method: "POST",
+      headers: {
+        Accept: "application/json",
+        "Content-Type": "application/x-www-form-urlencoded",
+      },
+      body,
+    });
+    const payload = await response.json().catch(() => null);
+    if (!response.ok) {
+      if (response.status === 404) {
+        form.closest("[data-chat-elicitation]")?.remove();
+        return;
+      }
+      if (chatSection && payload && typeof payload.message === "string") {
+        the(chatSection, "chat-error", payload.message);
+      }
+      return;
+    }
+    form.closest("[data-chat-elicitation]")?.remove();
+  } finally {
+    if (form.isConnected) {
+      the(form, "pending", null);
     }
   }
 });

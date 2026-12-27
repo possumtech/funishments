@@ -22,7 +22,7 @@ Separate cards with a standalone horizontal rule (`---`). Each card declares at 
 
 ### 1. Reading Card (`reading`)
 
-Standard GitHub Flavored Markdown, KaTeX math (`$inline$`, `$$block$$`), Mermaid diagrams (` ```mermaid `), `/chat/media/<filename>` images, and `skill://<skill>/<subpath>` media assets.
+Standard GitHub Flavored Markdown, KaTeX math (`$inline$`, `$$block$$`), Mermaid diagrams (` ```mermaid `), `workspace:///<path>` workspace entry images, and `skill://<skill>/<subpath>` media assets.
 
 - Subsequent question cards automatically expose the nearest preceding `reading` card inside a collapsible `Reread Card N` reference drawer.
 - `get_play_task` and Play completion messages report `dwellSeconds` per viewed card.

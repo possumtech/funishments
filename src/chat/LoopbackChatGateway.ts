@@ -2,7 +2,7 @@ import { readFile, rename, writeFile } from "node:fs/promises";
 import { InputError } from "../errors.ts";
 import type { Member } from "../planner/Planner.ts";
 import type ChatGateway from "./ChatGateway.ts";
-import type { ChatMessage, ChatPage, ChatTurn } from "./ChatGateway.ts";
+import type { ChatMessage, ChatPage, ChatStreamHandlers, ChatTurn } from "./ChatGateway.ts";
 import { createChatMessage, renderChatMessageHtml } from "./renderChatMessage.ts";
 
 const DEFAULT_PAGE_LIMIT = 20;
@@ -67,6 +67,7 @@ export default class LoopbackChatGateway implements ChatGateway {
               subject.trim(),
               messages.map((message) => ({
                 ...message,
+                cursor: message.cursor ?? message.id,
                 html:
                   typeof message.html === "string" && message.html
                     ? message.html
@@ -133,7 +134,7 @@ export default class LoopbackChatGateway implements ChatGateway {
     const startIndex = Math.max(0, endIndex - limit);
     const messages = thread.slice(startIndex, endIndex);
     const nextCursor = startIndex > 0 ? (messages[0]?.id ?? null) : null;
-    return { messages, nextCursor };
+    return { messages, nextCursor, thinking: false, elicitations: [] };
   }
 
   async send(member: Member, rawText: unknown): Promise<ChatTurn> {
@@ -141,8 +142,10 @@ export default class LoopbackChatGateway implements ChatGateway {
     const text = validateChatMessage(rawText);
     const replyText = await this.#reply(member, text);
     const thread = this.#threads.get(member.subject) ?? [];
-    const memberMessage = createChatMessage(String(++this.#sequence), "member", text);
-    const avatarMessage = createChatMessage(String(++this.#sequence), "avatar", replyText);
+    const memberId = String(++this.#sequence);
+    const avatarId = String(++this.#sequence);
+    const memberMessage = createChatMessage(memberId, "member", text, memberId);
+    const avatarMessage = createChatMessage(avatarId, "avatar", replyText, avatarId);
     thread.push(memberMessage, avatarMessage);
     this.#threads.set(member.subject, thread);
     await this.#persist();
@@ -153,7 +156,11 @@ export default class LoopbackChatGateway implements ChatGateway {
         listener(avatarMessage);
       }
     }
-    return { memberMessage, avatarMessage };
+    return {
+      memberMessage,
+      avatarMessage,
+      messages: [memberMessage, avatarMessage],
+    };
   }
 
   subscribe(member: Member, listener: (message: ChatMessage) => void): () => void {
@@ -167,5 +174,15 @@ export default class LoopbackChatGateway implements ChatGateway {
       listeners?.delete(listener);
       if (listeners?.size === 0) this.#subscribers.delete(member.subject);
     };
+  }
+
+  subscribeEvents(member: Member, handlers: ChatStreamHandlers): () => void {
+    handlers.onState?.({ thinking: false });
+    if (!handlers.onMessage) return () => {};
+    return this.subscribe(member, handlers.onMessage);
+  }
+
+  isThinking(): boolean {
+    return false;
   }
 }
