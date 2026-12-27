@@ -2,7 +2,7 @@
 
 Self-hosted daily accountability, interactive Magic Markdown **Play** decks, and
 per-member **Chat** coaching over Roblox OpenID Connect and
-[Plurnk](https://github.com/plurnk/plurnk-service) ACP (`v14.5+`).
+[Plurnk](https://github.com/plurnk/plurnk-service) ACP (`v14.6+`).
 
 The product and architecture specification is [SPEC.md](./SPEC.md).
 
@@ -15,14 +15,16 @@ progressively enhanced views on a single shell:
   `workspace.actors` (RFC 7643 SCIM 2.0 `User`, `acp://<robloxSubject>`) and
   `workspace.schedule` (date-only RFC 5545 `VALUE=DATE` recurrence, bilateral
   `open` / `review` / `done` status permissions, native `#review` session
-  wakeups, `ephemeral` midnight retirement for finite schedules, and `sticky`
-  carryover for standing obligations), paired with a local SQLite completion
+  wakeups, `ephemeral` midnight retirement for finite schedules, `sticky`
+  carryover for standing obligations, and live cross-device `schedule/changed`
+  Watch refreshes), paired with a local SQLite completion
   streak and factual reward ledger.
 - **Play (`/play`, `/play/:alias`)**: Server-rendered interactive decks parsed
   from Magic Markdown (`---` card separators, collapsible open-book reference
   passages, single- and multi-select `- [x]` / `- [ ]` checks, forgiving exact
-  inputs, free-text synthesis prompts, per-card dwell timing, and single-card
-  coach reopening).
+  inputs, free-text synthesis prompts, per-card dwell timing, actor-attributed
+  `sendEvent` completion wakeups without synthetic user chat bubbles, and
+  single-card coach reopening).
 - **Chat (`/chat`)**: Continuous stateless per-member transcript driven by
   `@plurnk/plurnk-acp/client`'s `PlurnkActorSession` with on-demand per-actor
   `/messages` cursor pagination, live `onState` thinking indicators,
@@ -43,7 +45,7 @@ resource `mcp:///play-and-rewards`, and SEP-2640 Agent Skills
 - Node.js `>= 26.0.0` (built-in `node:sqlite` + native TypeScript execution)
 - npm `>= 11.1.0`
 - A Roblox OAuth 2.0 application (`openid profile` scopes) for production sign-in
-- A running `plurnk-service` (`>= 14.5.0`) daemon when `FUNISHMENTS_PLURNK_URL`
+- A running `plurnk-service` (`>= 14.6.0`) daemon when `FUNISHMENTS_PLURNK_URL`
   is configured (omit `FUNISHMENTS_PLURNK_URL` in local standalone dev to use
   the in-process `@plurnk/plurnk-schedule` + loopback chat fallback)
 
@@ -98,16 +100,16 @@ Play decks.
 | `FUNISHMENTS_TIME_ZONE` | No | `UTC` | IANA timezone governing daily boundaries and `VALUE=DATE` RRULE evaluation |
 | `FUNISHMENTS_SCHEME` | No | `azure` | Built-in `on_the_money` dual-polarity color scheme (`amber`, `azure`, `catppuccin`, `cyan`, `everforest`, `flexoki`, `green`, `gruvbox`, `kanagawa`, `nord`, `pink`, `purple`, `red`, `rose-pine`, `tokyo-night`, `zinc`) |
 | `FUNISHMENTS_AGENT_USERNAME` | No | `<plurnk_persona>` or `assistant` | Coaching session default name (`session://<username>`) |
-| `FUNISHMENTS_AGENT_NAME` | No | Title-cased `<plurnk_persona>` or `Assistant` | Coaching agent display name |
-| `FUNISHMENTS_AGENT_AVATAR_URL` | No | `/agent.svg` | Avatar URL shown on agent-owned items |
-| `FUNISHMENTS_AGENT_EMOJI` | No | — | Optional emoji rendered dynamically as a circular badge at `/agent.svg` |
-| `FUNISHMENTS_AGENT_SEND_ICON` | No | `↑` | Chat composer submit icon |
+| `FUNISHMENTS_AGENT_NAME` | No | `PERSONA.md` `title`, Title-cased `<plurnk_persona>`, or `Assistant` | Coaching agent display name |
+| `FUNISHMENTS_AGENT_AVATAR_URL` | No | `PERSONA.md` `metadata.funishments.avatarUrl` or `/agent.svg` | Avatar URL shown on agent-owned items |
+| `FUNISHMENTS_AGENT_EMOJI` | No | `PERSONA.md` `metadata.funishments.emoji` | Optional emoji rendered dynamically as a circular badge at `/agent.svg` |
+| `FUNISHMENTS_AGENT_SEND_ICON` | No | `PERSONA.md` `metadata.funishments.sendIcon` or `↑` | Chat composer submit icon |
 | `FUNISHMENTS_PLURNK_URL` | No | `http://127.0.0.1:1066` | Plurnk ACP daemon base URL (enables live `AcpPlurnkWorkspace` & `PlurnkChatGateway` when set) |
 | `FUNISHMENTS_PLURNK_WORKSPACE` | No | `<workspace from session>` or `default` | Target Plurnk workspace name or numeric ID |
 | `FUNISHMENTS_PLURNK_SESSION` | No | `<agent_username>` | Target Plurnk coaching session (`<session>` or `<workspace>#<session>`) |
 | `FUNISHMENTS_PLURNK_CWD` | No | `./agent` | Workspace directory passed when opening Plurnk sessions |
 | `FUNISHMENTS_PLURNK_TOKEN` | No | — | Optional Bearer token when connecting to an OAuth-protected Plurnk daemon |
-| `FUNISHMENTS_PLURNK_PERSONA` | No | — | Optional Plurnk workspace persona (`<plurnk_cwd>/.agents/personas/<name>/PERSONA.md`) validated at boot and bound to the coaching session |
+| `FUNISHMENTS_PLURNK_PERSONA` | No | — | Optional Plurnk workspace persona (`<plurnk_cwd>/.agents/personas/<name>/PERSONA.md`) validated via `client.personas.profiles` at boot to hydrate `title` / `metadata.funishments` and bind the coaching session |
 | `FUNISHMENTS_PLURNK_SCOPES` | No | `entries:write,files:read,mcp,net:read,schedule:write` | Monotonic session capability ceiling (`acp` forbidden; zero host `exec` and zero host-disk `files:write` by default) |
 | `FUNISHMENTS_PLURNK_ROOTS` | No | `project` | Per-workspace `PLURNK_SERVICE_ROOTS` ceiling isolating the app workspace from personal `~/.agents` configuration |
 | `FUNISHMENTS_SKILLS_DIR` | No | — | Optional directory of extra SEP-2640 skills and `/skills/media/:skill/*` assets |

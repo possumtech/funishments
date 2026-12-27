@@ -163,6 +163,29 @@ export default class LoopbackChatGateway implements ChatGateway {
     };
   }
 
+  async sendEvent(
+    member: Member,
+    rawText: unknown,
+    _options: { source: string; messageId?: string },
+  ): Promise<void> {
+    await this.#ensureLoaded();
+    const text = validateChatMessage(rawText);
+    const replyText = (await this.#reply(member, text)).trim();
+    if (!replyText) return;
+    const thread = this.#threads.get(member.subject) ?? [];
+    const avatarId = String(++this.#sequence);
+    const avatarMessage = createChatMessage(avatarId, "avatar", replyText, avatarId);
+    thread.push(avatarMessage);
+    this.#threads.set(member.subject, thread);
+    await this.#persist();
+    const listeners = this.#subscribers.get(member.subject);
+    if (listeners) {
+      for (const listener of listeners) {
+        listener(avatarMessage);
+      }
+    }
+  }
+
   subscribe(member: Member, listener: (message: ChatMessage) => void): () => void {
     let listeners = this.#subscribers.get(member.subject);
     if (!listeners) {

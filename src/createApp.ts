@@ -198,11 +198,21 @@ function isAgentAssigned(task: Task, agentSubject: string): boolean {
   return task.assigner.subject === agentSubject || task.assigner.uri.startsWith("session://");
 }
 
-async function dispatchChatTurn(
+async function dispatchPlayCompletionEvent(
   chatGateway: ChatGateway,
   current: Member,
-  message: string,
+  task: Task,
 ): Promise<void> {
+  const message = buildPlayCompletionMessage(task);
+  const source = `funishments:///play/${encodeURIComponent(task.id)}#completed`;
+  if (chatGateway.sendEvent) {
+    try {
+      await chatGateway.sendEvent(current, message, { source });
+    } catch (error) {
+      console.error("Failed to dispatch Play completion event to chat gateway:", error);
+    }
+    return;
+  }
   const turnPromise = chatGateway.send(current, message);
   turnPromise.catch((error) => {
     console.error("Failed to dispatch completion to chat gateway:", error);
@@ -526,7 +536,7 @@ export default function createApp({
       updated.verifiedToday &&
       updated.play?.completed
     ) {
-      await dispatchChatTurn(chatGateway, current, buildPlayCompletionMessage(updated));
+      await dispatchPlayCompletionEvent(chatGateway, current, updated);
     }
     response.redirect(303, `/play/${alias}`);
   });
@@ -675,6 +685,11 @@ export default function createApp({
         response.write(`event: elicitation_settled\ndata: ${JSON.stringify(settled)}\n\n`);
       }
     };
+    const writeSchedule = (): void => {
+      if (!response.writableEnded) {
+        response.write('event: schedule\ndata: {"refresh":true}\n\n');
+      }
+    };
     const unsubscribe = chatGateway.subscribeEvents
       ? chatGateway.subscribeEvents(current, {
           onMessage: writeMessage,
@@ -683,12 +698,14 @@ export default function createApp({
           onElicitationSettled: writeElicitationSettled,
         })
       : chatGateway.subscribe(current, writeMessage);
+    const unsubscribeSchedule = planner.watchSchedules(writeSchedule);
     const heartbeat = setInterval(() => {
       if (!response.writableEnded) response.write(": heartbeat\n\n");
     }, 20_000);
     heartbeat.unref();
     request.on("close", () => {
       clearInterval(heartbeat);
+      unsubscribeSchedule();
       unsubscribe();
     });
     if (after) {

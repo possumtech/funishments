@@ -1,5 +1,9 @@
 import { resolve } from "node:path";
-import { normalizeSessionCapabilityScope } from "@plurnk/plurnk-contracts";
+import {
+  isRecord,
+  normalizeSessionCapabilityScope,
+  type PersonaProfile,
+} from "@plurnk/plurnk-contracts";
 import { InputError } from "./errors.ts";
 import { validateEmoji } from "./items/Emoji.ts";
 
@@ -220,10 +224,27 @@ function formatPersonaDisplayName(persona: string): string {
   return words.join(" ") || "Assistant";
 }
 
+interface AgentEnvironmentOverrides {
+  readonly displayName: boolean;
+  readonly avatarUrl: boolean;
+  readonly emoji: boolean;
+  readonly sendIcon: boolean;
+}
+
+function isSafeAgentAvatarUrl(raw: string): boolean {
+  if (raw.startsWith("/") && !raw.startsWith("//")) return true;
+  try {
+    const parsed = new URL(raw);
+    return parsed.protocol === "https:";
+  } catch {
+    return false;
+  }
+}
+
 function parseAgent(
   environment: Record<string, string | undefined>,
   plurnkPersona: string | null,
-): AgentConfiguration {
+): { readonly agent: AgentConfiguration; readonly overrides: AgentEnvironmentOverrides } {
   const username = (
     optional(environment, "FUNISHMENTS_AGENT_USERNAME") ??
     plurnkPersona ??
@@ -234,27 +255,38 @@ function parseAgent(
       "FUNISHMENTS_AGENT_USERNAME must be 1-64 lowercase alphanumeric, '.', '_', or '-' characters.",
     );
   }
+  const explicitName = optional(environment, "FUNISHMENTS_AGENT_NAME");
   const displayName =
-    optional(environment, "FUNISHMENTS_AGENT_NAME") ??
+    explicitName ??
     (plurnkPersona !== null ? formatPersonaDisplayName(plurnkPersona) : "Assistant");
-  if (displayName.length > 64) {
-    throw new InputError("FUNISHMENTS_AGENT_NAME must be 64 characters or fewer.");
+  if (displayName.length > 128) {
+    throw new InputError("FUNISHMENTS_AGENT_NAME must be 128 characters or fewer.");
   }
-  const avatarUrl = optional(environment, "FUNISHMENTS_AGENT_AVATAR_URL") ?? "/agent.svg";
+  const explicitAvatarUrl = optional(environment, "FUNISHMENTS_AGENT_AVATAR_URL");
+  const avatarUrl = explicitAvatarUrl ?? "/agent.svg";
   const rawEmoji = optional(environment, "FUNISHMENTS_AGENT_EMOJI");
   const emoji = rawEmoji === null ? null : validateEmoji(rawEmoji);
-  const sendIcon = optional(environment, "FUNISHMENTS_AGENT_SEND_ICON") ?? "↑";
+  const explicitSendIcon = optional(environment, "FUNISHMENTS_AGENT_SEND_ICON");
+  const sendIcon = explicitSendIcon ?? "↑";
   if (sendIcon.length > 16) {
     throw new InputError("FUNISHMENTS_AGENT_SEND_ICON must be 16 characters or fewer.");
   }
-  return Object.freeze({
-    subject: `agent:${username}`,
-    username,
-    displayName,
-    avatarUrl,
-    emoji,
-    sendIcon,
-  });
+  return {
+    agent: Object.freeze({
+      subject: `agent:${username}`,
+      username,
+      displayName,
+      avatarUrl,
+      emoji,
+      sendIcon,
+    }),
+    overrides: Object.freeze({
+      displayName: explicitName !== null,
+      avatarUrl: explicitAvatarUrl !== null,
+      emoji: rawEmoji !== null,
+      sendIcon: explicitSendIcon !== null,
+    }),
+  };
 }
 
 export default class Config {
@@ -273,6 +305,7 @@ export default class Config {
   readonly rewards: RewardConfiguration;
   readonly legal: LegalConfiguration;
   readonly testAuth: boolean;
+  readonly #agentOverrides: AgentEnvironmentOverrides;
 
   private constructor(properties: {
     nodeEnv: "development" | "production" | "test";
@@ -285,6 +318,7 @@ export default class Config {
     rosterSubjects: ReadonlySet<string>;
     roblox: RobloxConfiguration | null;
     agent: AgentConfiguration;
+    agentOverrides: AgentEnvironmentOverrides;
     plurnk: PlurnkConfiguration;
     media: MediaConfiguration;
     rewards: RewardConfiguration;
@@ -301,11 +335,84 @@ export default class Config {
     this.rosterSubjects = properties.rosterSubjects;
     this.roblox = properties.roblox;
     this.agent = properties.agent;
+    this.#agentOverrides = properties.agentOverrides;
     this.plurnk = properties.plurnk;
     this.media = properties.media;
     this.rewards = properties.rewards;
     this.legal = properties.legal;
     this.testAuth = properties.testAuth;
+  }
+
+  withPersonaProfile(profile: PersonaProfile): Config {
+    const meta = isRecord(profile.metadata) ? profile.metadata : null;
+    const ns = meta && isRecord(meta.funishments) ? meta.funishments : null;
+
+    let displayName = this.agent.displayName;
+    if (!this.#agentOverrides.displayName && typeof profile.title === "string") {
+      const trimmedTitle = profile.title.trim();
+      if (trimmedTitle.length > 0 && trimmedTitle.length <= 128) {
+        displayName = trimmedTitle;
+      }
+    }
+
+    let emoji = this.agent.emoji;
+    const rawEmoji = ns?.emoji ?? meta?.emoji;
+    if (!this.#agentOverrides.emoji && typeof rawEmoji === "string" && rawEmoji.trim().length > 0) {
+      emoji = validateEmoji(rawEmoji);
+    }
+
+    let avatarUrl = this.agent.avatarUrl;
+    const rawAvatar = ns?.avatarUrl ?? ns?.avatar ?? meta?.avatarUrl ?? meta?.avatar;
+    if (
+      !this.#agentOverrides.avatarUrl &&
+      typeof rawAvatar === "string" &&
+      isSafeAgentAvatarUrl(rawAvatar.trim())
+    ) {
+      avatarUrl = rawAvatar.trim();
+    }
+
+    let sendIcon = this.agent.sendIcon;
+    const rawSendIcon = ns?.sendIcon ?? meta?.sendIcon;
+    if (!this.#agentOverrides.sendIcon && typeof rawSendIcon === "string") {
+      const trimmedIcon = rawSendIcon.trim();
+      if (trimmedIcon.length > 0 && trimmedIcon.length <= 16) {
+        sendIcon = trimmedIcon;
+      }
+    }
+
+    if (
+      displayName === this.agent.displayName &&
+      emoji === this.agent.emoji &&
+      avatarUrl === this.agent.avatarUrl &&
+      sendIcon === this.agent.sendIcon
+    ) {
+      return this;
+    }
+
+    return new Config({
+      nodeEnv: this.nodeEnv,
+      port: this.port,
+      baseUrl: this.baseUrl,
+      dbPath: this.dbPath,
+      sessionSecret: this.sessionSecret,
+      timeZone: this.timeZone,
+      scheme: this.scheme,
+      rosterSubjects: this.rosterSubjects,
+      roblox: this.roblox,
+      agent: Object.freeze({
+        ...this.agent,
+        displayName,
+        emoji,
+        avatarUrl,
+        sendIcon,
+      }),
+      agentOverrides: this.#agentOverrides,
+      plurnk: this.plurnk,
+      media: this.media,
+      rewards: this.rewards,
+      legal: this.legal,
+      testAuth: this.testAuth,
+    });
   }
 
   static from(environment: Record<string, string | undefined>): Config {
@@ -335,7 +442,7 @@ export default class Config {
     }
 
     const plurnkPersona = parsePlurnkPersona(optional(environment, "FUNISHMENTS_PLURNK_PERSONA"));
-    const agent = parseAgent(environment, plurnkPersona);
+    const { agent, overrides: agentOverrides } = parseAgent(environment, plurnkPersona);
     const rawPlurnkUrl = optional(environment, "FUNISHMENTS_PLURNK_URL");
     const plurnkUrl = rawPlurnkUrl ?? "http://127.0.0.1:1066";
     try {
@@ -372,6 +479,7 @@ export default class Config {
       rosterSubjects: parseSubjects(required(environment, "FUNISHMENTS_ROSTER_SUBJECTS")),
       roblox,
       agent,
+      agentOverrides,
       plurnk: Object.freeze({
         url: plurnkUrl,
         cwd: plurnkCwd,

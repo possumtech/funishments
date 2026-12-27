@@ -780,6 +780,10 @@ export default class Planner {
       });
   }
 
+  watchSchedules(listener: () => void): () => void {
+    return this.#plurnk.watchSchedules?.(listener) ?? (() => {});
+  }
+
   get plurnk(): PlurnkWorkspace {
     return this.#plurnk;
   }

@@ -208,27 +208,42 @@ function scheduleChatReconnect() {
   }, 1500);
 }
 
+let taskRefreshInFlight = false;
+let taskRefreshQueued = false;
+
 async function refreshTaskList() {
   const list = $("[data-item-list]");
   if (!(list instanceof HTMLElement) || isOffline) return;
+  if (taskRefreshInFlight) {
+    taskRefreshQueued = true;
+    return;
+  }
+  taskRefreshInFlight = true;
   try {
-    const response = await fetch("/", {
-      cache: "no-store",
-      headers: {
-        Accept: "text/html",
-        "X-Funishments-Refresh": "1",
-      },
-    });
-    if (!response.ok) return;
-    const html = await response.text();
-    const parsed = new DOMParser().parseFromString(html, "text/html");
-    const nextList = $(parsed.body, "[data-item-list]");
-    if (nextList instanceof HTMLElement) {
-      list.replaceChildren(...nextList.childNodes);
-      the("offline", isOffline);
-    }
+    do {
+      taskRefreshQueued = false;
+      const response = await fetch("/", {
+        cache: "no-store",
+        headers: {
+          Accept: "text/html",
+          "X-Funishments-Refresh": "1",
+        },
+      });
+      if (!response.ok) return;
+      const html = await response.text();
+      const parsed = new DOMParser().parseFromString(html, "text/html");
+      const nextList = $(parsed.body, "[data-item-list]");
+      const currentList = $("[data-item-list]");
+      if (nextList instanceof HTMLElement && currentList instanceof HTMLElement) {
+        currentList.replaceChildren(...nextList.childNodes);
+        the("offline", isOffline);
+      }
+    } while (taskRefreshQueued && !isOffline);
   } catch {
     // Offline or transient network error; next navigation will refresh.
+  } finally {
+    taskRefreshInFlight = false;
+    taskRefreshQueued = false;
   }
 }
 
@@ -295,9 +310,13 @@ function connectChatStream({ force = false, syncHistory = false } = {}) {
   if (syncHistory) void syncChatHistory();
   const streamUrl = after ? `/chat/stream?after=${encodeURIComponent(after)}` : "/chat/stream";
   sse(streamUrl, {
-    types: ["message", "state", "elicitation", "elicitation_settled"],
+    types: ["message", "state", "elicitation", "elicitation_settled", "schedule"],
     signal: controller.signal,
     onMessage(type, payload) {
+      if (type === "schedule") {
+        void refreshTaskList();
+        return;
+      }
       if (type === "state") {
         if (payload && typeof payload === "object" && typeof payload.thinking === "boolean") {
           if (!chatSubmitInFlight || payload.thinking) {

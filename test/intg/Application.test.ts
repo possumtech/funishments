@@ -816,15 +816,15 @@ describe("composed application", () => {
       const bobChatAfterAgentPlay = await (await bob.request("/chat/messages")).json();
       assert.equal(
         bobChatAfterAgentPlay.messages.length,
-        2,
-        "finishing an Assistant-assigned Play deck dispatches telemetry to Assistant",
+        1,
+        "finishing an Assistant-assigned Play deck dispatches an event turn without fabricating a member chat bubble",
       );
+      assert.equal(bobChatAfterAgentPlay.messages[0].sender, "avatar");
       assert.match(
         bobChatAfterAgentPlay.messages[0].text,
-        /\*\*Member 1002\*\* \(@member_1002\) completed \[🦉 Owl Fact Activity\]\(\/play\/owl-fact-activity\) \(`owl-fact-activity`\)!/,
+        /Pong:[\s\S]*\*\*Member 1002\*\* \(@member_1002\) completed \[🦉 Owl Fact Activity\]\(\/play\/owl-fact-activity\) \(`owl-fact-activity`\)!/,
       );
       assert.match(bobChatAfterAgentPlay.messages[0].text, /Owls fly silently\./);
-      assert.match(bobChatAfterAgentPlay.messages[1].text, /Pong:/);
 
       const agentCompletedHtml = await (await bob.request(`/play/${agentPlay.id}`)).text();
       await bob.request(`/play/${agentPlay.id}/reset`, {
@@ -841,7 +841,7 @@ describe("composed application", () => {
       const bobChatAfterReplay = await (await bob.request("/chat/messages")).json();
       assert.equal(
         bobChatAfterReplay.messages.length,
-        2,
+        1,
         "practice replays never re-wake Assistant",
       );
 
@@ -1683,8 +1683,12 @@ describe("composed application", () => {
         [
           "---",
           "name: coach",
+          "title: Scoutmaster Coach",
           "description: Confinement test coaching persona.",
           "visibility: actor",
+          "metadata:",
+          "  funishments:",
+          '    emoji: "🧭"',
           "scopes:",
           "  - entries:write",
           "  - files:read",
@@ -1777,14 +1781,26 @@ describe("composed application", () => {
         persona: liveConfig.plurnk.persona,
         timeZone: "UTC",
       });
+      await plurnkWorkspace.ensureReady();
+      assert.ok(plurnkWorkspace.personaProfile, "cold-boot ensureReady hydrates PersonaProfile");
+      assert.equal(plurnkWorkspace.personaProfile.title, "Scoutmaster Coach");
+      assert.equal(
+        "body" in (plurnkWorkspace.personaProfile as unknown as Record<string, unknown>),
+        false,
+        "PersonaProfile never exposes prompt body",
+      );
+      const effectiveLiveConfig = liveConfig.withPersonaProfile(plurnkWorkspace.personaProfile);
+      assert.equal(effectiveLiveConfig.agent.displayName, "Scoutmaster Coach");
+      assert.equal(effectiveLiveConfig.agent.emoji, "🧭");
+
       const livePlanner = new Planner({
         db: liveDb,
         plurnk: plurnkWorkspace,
-        agentProfile: liveConfig.agent,
+        agentProfile: effectiveLiveConfig.agent,
         agentSessionName: "assistant",
         timeZone: "UTC",
       });
-      await livePlanner.synchronizeRoster(liveConfig.rosterSubjects);
+      await livePlanner.synchronizeRoster(effectiveLiveConfig.rosterSubjects);
       await livePlanner.enrollMember({
         subject: "1001",
         username: "parent_one",
@@ -1800,17 +1816,18 @@ describe("composed application", () => {
 
       const liveChat = new PlurnkChatGateway({
         client: plurnkClient,
+        agentName: effectiveLiveConfig.agent.displayName,
         baseUrl: plurnkDaemon.url,
         cwd: projectDir,
         session: "assistant",
-        persona: liveConfig.plurnk.persona,
-        scopes: liveConfig.plurnk.scopes,
+        persona: effectiveLiveConfig.plurnk.persona,
+        scopes: effectiveLiveConfig.plurnk.scopes,
       });
 
       const composed = createApp({
         asset: (path) => `/${path}`,
         chatGateway: liveChat,
-        config: liveConfig,
+        config: effectiveLiveConfig,
         db: liveDb,
         identityProvider: null,
         planner: livePlanner,
@@ -1993,6 +2010,12 @@ describe("composed application", () => {
         // Verify `entries:write` authored `workspace:///charts/live-turn.svg` while host disk stayed untouched!
         const bob = new Browser(liveUrl);
         assert.equal((await bob.request("/__test__/signin/1002")).status, 303);
+        const agentSvgRes = await bob.request("/agent.svg");
+        assert.equal(agentSvgRes.status, 200);
+        const agentSvgBody = await agentSvgRes.text();
+        assert.match(agentSvgBody, /aria-label="Scoutmaster Coach"/u);
+        assert.match(agentSvgBody, /🧭/u);
+
         const chartRes = await bob.request(
           "/chat/entries?target=workspace%3A%2F%2F%2Fcharts%2Flive-turn.svg",
         );
@@ -2011,6 +2034,126 @@ describe("composed application", () => {
         const serializedReceipts = JSON.stringify(followUpTurn?.rawMessages ?? []);
         assert.match(serializedReceipts, /exec:sh/);
         assert.match(serializedReceipts, /files:write/);
+
+        // Exercise live `client.schedule.watch` (`?cwd=...`) -> `/chat/stream` `event: schedule` (#5b / #1813)
+        // AND Play completion `actorSession.sendEvent` without synthetic member chat bubbles (#6 / #1812)!
+        const alice = new Browser(liveUrl);
+        assert.equal((await alice.request("/__test__/signin/1001")).status, 303);
+        const streamAbort = new AbortController();
+        const streamRes = await alice.request("/chat/stream", {
+          headers: { Accept: "text/event-stream" },
+          signal: streamAbort.signal,
+        });
+        assert.equal(streamRes.status, 200);
+        const streamBody = streamRes.body;
+        assert.ok(streamBody);
+        let sseLog = "";
+        const sawScheduleEvent = Promise.withResolvers<void>();
+        const readerDone = (async () => {
+          const decoder = new TextDecoder();
+          try {
+            for await (const chunk of streamBody) {
+              sseLog += decoder.decode(chunk, { stream: true });
+              if (sseLog.includes("event: schedule")) {
+                sawScheduleEvent.resolve();
+              }
+            }
+          } catch {
+            // Aborted cleanly after assertion.
+          }
+        })();
+
+        try {
+          // Wait briefly for Plurnk's passive `/notifications?cwd=...` watch connection to establish.
+          await new Promise((r) => setTimeout(r, 100));
+
+          plurnkDaemon.enqueueToolTurn([
+            {
+              name: "done",
+              arguments: {
+                aside: "celebrated Play deck completion event",
+                text: "Awesome 180-degree mastery on Geometry Drill, Scholar Two!",
+              },
+            },
+          ]);
+
+          const card1Html = await (await bob.request("/play/geometry-drill")).text();
+          await bob.request("/play/geometry-drill/attempt", {
+            method: "POST",
+            headers: { "Content-Type": "application/x-www-form-urlencoded" },
+            body: formBody({ _csrf: csrf(card1Html), submission: "continue" }),
+          });
+          const card2Html = await (await bob.request("/play/geometry-drill")).text();
+          await bob.request("/play/geometry-drill/attempt", {
+            method: "POST",
+            headers: { "Content-Type": "application/x-www-form-urlencoded" },
+            body: formBody({ _csrf: csrf(card2Html), submission: "0" }),
+          });
+
+          await Promise.race([
+            sawScheduleEvent.promise,
+            new Promise((_, reject) =>
+              setTimeout(
+                () => reject(new Error("Timed out waiting for SSE event: schedule")),
+                5_000,
+              ),
+            ),
+          ]);
+          assert.match(sseLog, /event: schedule\ndata: \{"refresh":true\}/u);
+
+          // Wait for the asynchronous `waitForReply: false` event turn to finish delivering its reply.
+          let postPlayHistory = await liveChat.history(scholar);
+          const deadline = Date.now() + 5_000;
+          while (
+            !postPlayHistory.messages.some((m) => m.text.includes("Awesome 180-degree mastery")) &&
+            Date.now() < deadline
+          ) {
+            await new Promise((r) => setTimeout(r, 50));
+            postPlayHistory = await liveChat.history(scholar);
+          }
+          assert.ok(
+            postPlayHistory.messages.some(
+              (m) => m.sender === "avatar" && m.text.includes("Awesome 180-degree mastery"),
+            ),
+            "Play completion sendEvent delivers coach reply to scholar's thread",
+          );
+          assert.equal(
+            postPlayHistory.messages.some(
+              (m) => m.sender === "member" && m.text.includes("First-try score"),
+            ),
+            false,
+            "Play completion sendEvent never fabricates a synthetic member chat bubble",
+          );
+          assert.equal(
+            (await liveChat.history(parent)).messages.length,
+            0,
+            "Play completion event reply never leaks into parent's thread",
+          );
+
+          // Also verify silent `plurnk.done()` (`text: ""`) on `sendEvent` settles cleanly to idle!
+          const countBeforeSilent = postPlayHistory.messages.length;
+          plurnkDaemon.enqueueToolTurn([
+            {
+              name: "done",
+              arguments: {
+                aside: "silent event acknowledgment",
+                text: "",
+              },
+            },
+          ]);
+          await liveChat.sendEvent(scholar, "Routine practice telemetry", {
+            source: "funishments:///play/geometry-drill#telemetry",
+          });
+          const silentDeadline = Date.now() + 5_000;
+          while (liveChat.isThinking(scholar) && Date.now() < silentDeadline) {
+            await new Promise((r) => setTimeout(r, 50));
+          }
+          assert.equal(liveChat.isThinking(scholar), false);
+          assert.equal((await liveChat.history(scholar)).messages.length, countBeforeSilent);
+        } finally {
+          streamAbort.abort();
+          await readerDone;
+        }
 
         // 5. Tighten `.agents/personas/coach/PERSONA.md` on disk (dropping `files:read`), resume
         //    existing `"assistant"` via a restarted gateway, and confirm the bound session's

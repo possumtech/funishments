@@ -638,6 +638,22 @@ export default class PlurnkChatGateway implements ChatGateway {
     };
   }
 
+  async sendEvent(
+    member: Member,
+    rawText: unknown,
+    options: { source: string; messageId?: string },
+  ): Promise<void> {
+    const text = validateChatMessage(rawText);
+    const profile = actorProfileForMember(member);
+    this.#ensureInternalActorSubscription(profile);
+    await this.#actorSession.sendEvent(profile, text, {
+      source: options.source,
+      ...(options.messageId ? { messageId: options.messageId } : {}),
+      waitForReply: false,
+      signal: AbortSignal.timeout(this.#turnTimeoutMs),
+    });
+  }
+
   subscribe(member: Member, listener: (message: ChatMessage) => void): () => void {
     return this.subscribeEvents(member, { onMessage: listener });
   }

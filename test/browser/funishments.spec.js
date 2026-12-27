@@ -227,7 +227,7 @@ test("one enhanced stack reflects both sides of an assignment", async ({ browser
   const incompleteBackground = await aliceIncomplete.evaluate(
     (element) => getComputedStyle(element).backgroundColor,
   );
-  await bob.reload();
+  // Live cross-device SSE `event: schedule` updates Bob's open board without `bob.reload()`!
   const bobIncomplete = bob.locator('[data-item-row][data-status="assigned-incomplete"]');
   await expect(bobIncomplete.getByText("Practice multiplication")).toBeVisible();
   await expect(bobIncomplete).not.toContainText("Pages 42-45");
@@ -443,7 +443,7 @@ test("one enhanced stack reflects both sides of an assignment", async ({ browser
   expect(submittedBackground).not.toBe(incompleteBackground);
   await expect(bob.locator("[data-chat-message]")).toHaveCount(0);
 
-  await alice.reload();
+  // Live cross-device SSE `event: schedule` updates Alice's open board without `alice.reload()`!
   const aliceSubmitted = alice.locator('[data-item-row][data-status="assigner-submitted"]');
   await expect(aliceSubmitted.getByText("Practice multiplication")).toBeVisible();
   await aliceSubmitted

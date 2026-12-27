@@ -19,6 +19,7 @@ export default class Funishments {
   #chatGateway?: ChatGateway;
   #db?: SqlRite;
   #plurnkClient?: PlurnkAcpClient;
+  #plurnkWorkspace?: AcpPlurnkWorkspace;
   #server?: Server;
   #sessionStore?: SqlriteSessionStore;
 
@@ -67,21 +68,27 @@ export default class Funishments {
             timeZone: this.#config.timeZone,
           })
         : undefined;
+      this.#plurnkWorkspace = plurnkWorkspace;
+      await plurnkWorkspace?.ensureReady();
+
+      const effectiveConfig = plurnkWorkspace?.personaProfile
+        ? this.#config.withPersonaProfile(plurnkWorkspace.personaProfile)
+        : this.#config;
 
       const planner = new Planner({
         db: this.#db,
         plurnk: plurnkWorkspace,
-        agentProfile: this.#config.agent,
+        agentProfile: effectiveConfig.agent,
         agentSessionName: target.sessionName,
-        rewards: this.#config.rewards,
-        timeZone: this.#config.timeZone,
+        rewards: effectiveConfig.rewards,
+        timeZone: effectiveConfig.timeZone,
       });
-      await planner.synchronizeRoster(this.#config.rosterSubjects);
-      const identityProvider = this.#config.roblox
-        ? new RobloxIdentityProvider(this.#config.roblox)
+      await planner.synchronizeRoster(effectiveConfig.rosterSubjects);
+      const identityProvider = effectiveConfig.roblox
+        ? new RobloxIdentityProvider(effectiveConfig.roblox)
         : null;
 
-      if (this.#config.nodeEnv === "development") {
+      if (effectiveConfig.nodeEnv === "development") {
         const { buildAssets } = await import("../bin/build.ts");
         await buildAssets();
       }
@@ -90,22 +97,22 @@ export default class Funishments {
       this.#chatGateway = this.#plurnkClient
         ? new PlurnkChatGateway({
             client: this.#plurnkClient,
-            agentName: this.#config.agent.displayName,
-            baseUrl: this.#config.plurnk.url,
-            cwd: this.#config.plurnk.cwd,
-            session: this.#config.plurnk.session,
-            workspace: this.#config.plurnk.workspace,
-            persona: this.#config.plurnk.persona,
-            scopes: this.#config.plurnk.scopes,
+            agentName: effectiveConfig.agent.displayName,
+            baseUrl: effectiveConfig.plurnk.url,
+            cwd: effectiveConfig.plurnk.cwd,
+            session: effectiveConfig.plurnk.session,
+            workspace: effectiveConfig.plurnk.workspace,
+            persona: effectiveConfig.plurnk.persona,
+            scopes: effectiveConfig.plurnk.scopes,
           })
         : new LoopbackChatGateway({
-            storagePath: inMemory ? null : `${resolve(this.#config.dbPath)}.chat.json`,
+            storagePath: inMemory ? null : `${resolve(effectiveConfig.dbPath)}.chat.json`,
           });
 
       const composed = createApp({
         asset,
         chatGateway: this.#chatGateway,
-        config: this.#config,
+        config: effectiveConfig,
         db: this.#db,
         identityProvider,
         planner,
@@ -162,6 +169,14 @@ export default class Funishments {
       errors.push(error);
     } finally {
       this.#chatGateway = undefined;
+    }
+
+    try {
+      this.#plurnkWorkspace?.close();
+    } catch (error) {
+      errors.push(error);
+    } finally {
+      this.#plurnkWorkspace = undefined;
     }
 
     try {

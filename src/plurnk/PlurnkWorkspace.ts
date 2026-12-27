@@ -1,11 +1,17 @@
 import { basename } from "node:path";
-import type { AcpActionTargetParams, PlurnkAcpClient } from "@plurnk/plurnk-acp/client";
+import type {
+  AcpActionTargetParams,
+  PlurnkAcpClient,
+  PlurnkScheduleWatchOptions,
+  PlurnkWatchSubscription,
+} from "@plurnk/plurnk-acp/client";
 import {
   type FunctionalityFamilyHandle,
   type FunctionalityListResult,
   type FunctionalityOrigin,
   isRecord,
   normalizeScimUserInput,
+  type PersonaProfile,
   type ProblemDetails,
   Problems,
   type ScheduleOutcomeDetail,
@@ -49,6 +55,7 @@ export interface PlurnkScheduleReviewWakeEvent {
 }
 
 export interface PlurnkWorkspace {
+  readonly personaProfile?: PersonaProfile | null;
   ensureReady(): Promise<void>;
   listActors(options?: { includeInactive?: boolean }): Promise<ScimUser[]>;
   setActor(actor: Record<string, unknown>): Promise<ScimUser>;
@@ -71,6 +78,8 @@ export interface PlurnkWorkspace {
     status: ScheduleStatus,
     actorSubject?: string,
   ): Promise<PlurnkScheduleStatusOutcome>;
+  watchSchedules?(listener: () => void): () => void;
+  close?(): void;
 }
 
 export interface ParsedPlurnkTarget {
@@ -186,7 +195,11 @@ export class AcpPlurnkWorkspace implements PlurnkWorkspace {
   readonly #cwd: string | undefined;
   readonly #roots: string;
   readonly #persona: string | null;
+  readonly #scheduleWatchers = new Set<() => void>();
+  #personaProfile: PersonaProfile | null = null;
   #readyPromise: Promise<void> | null = null;
+  #scheduleSubscription: PlurnkWatchSubscription | null = null;
+  #closed = false;
 
   constructor({
     client,
@@ -217,6 +230,10 @@ export class AcpPlurnkWorkspace implements PlurnkWorkspace {
     return this.#workspace;
   }
 
+  get personaProfile(): PersonaProfile | null {
+    return this.#personaProfile;
+  }
+
   async ensureReady(): Promise<void> {
     this.#readyPromise ??= this.#initializeWorkspace().catch((error) => {
       this.#readyPromise = null;
@@ -225,6 +242,66 @@ export class AcpPlurnkWorkspace implements PlurnkWorkspace {
     return this.#readyPromise;
   }
 
+  #watchTargetOptions(): Pick<PlurnkScheduleWatchOptions, "workspace" | "workspaceId" | "cwd"> {
+    if (typeof this.#workspace === "number") {
+      return { workspaceId: this.#workspace };
+    }
+    if (typeof this.#workspace === "string") {
+      return { workspace: this.#workspace };
+    }
+    if (this.#cwd !== undefined) {
+      return { cwd: this.#cwd };
+    }
+    return { workspace: "default" };
+  }
+
+  #emitScheduleChanged(): void {
+    for (const listener of this.#scheduleWatchers) {
+      try {
+        listener();
+      } catch {
+        // Subscriber callback errors never break schedule watch fan-out.
+      }
+    }
+  }
+
+  watchSchedules(listener: () => void): () => void {
+    if (this.#closed) return () => {};
+    this.#scheduleWatchers.add(listener);
+    if (this.#scheduleSubscription === null) {
+      this.#scheduleSubscription = this.#client.schedule.watch(
+        () => {
+          this.#emitScheduleChanged();
+        },
+        {
+          ...this.#watchTargetOptions(),
+          onResync: () => {
+            this.#emitScheduleChanged();
+          },
+        },
+      );
+    } else if (this.#scheduleSubscription.state === "hibernated") {
+      this.#scheduleSubscription.wake();
+    }
+    return () => {
+      this.#scheduleWatchers.delete(listener);
+      if (this.#scheduleWatchers.size === 0 && this.#scheduleSubscription !== null) {
+        const sub = this.#scheduleSubscription;
+        this.#scheduleSubscription = null;
+        sub.close();
+      }
+    };
+  }
+
+  close(): void {
+    this.#closed = true;
+    this.#scheduleWatchers.clear();
+    if (this.#scheduleSubscription !== null) {
+      const sub = this.#scheduleSubscription;
+      this.#scheduleSubscription = null;
+      sub.close();
+    }
+  }
   #targetParams(): AcpActionTargetParams {
     if (typeof this.#workspace === "number") {
       return { workspaceId: this.#workspace };
@@ -296,34 +373,38 @@ export class AcpPlurnkWorkspace implements PlurnkWorkspace {
     }
 
     if (this.#persona) {
-      let matchedPersona: { alias: string; state: string } | undefined;
-      let offset: number | undefined = 0;
+      let matchedProfile: PersonaProfile | undefined;
       try {
-        while (offset !== undefined && !matchedPersona) {
-          const personas: FunctionalityListResult = await this.#client.action(
-            "workspace.personas.list",
-            {
-              ...target,
-              offset,
-              limit: 100,
-            },
-          );
-          matchedPersona = personas.definitions.find((entry) => entry.alias === this.#persona);
-          offset = personas.nextOffset;
-        }
+        const { personas } = await this.#client.personas.profiles(target);
+        matchedProfile = personas.find((entry) => entry.name === this.#persona);
       } catch (error) {
         mapPlurnkError(error);
       }
-      if (!matchedPersona) {
+      if (!matchedProfile) {
+        let inactiveState: string | undefined;
+        let offset: number | undefined = 0;
+        while (offset !== undefined && !inactiveState) {
+          const listed: FunctionalityListResult | null = await this.#client.personas
+            .list({ ...target, offset, limit: 100 })
+            .catch(() => null);
+          if (!listed) break;
+          const found = listed.definitions.find((entry) => entry.alias === this.#persona);
+          if (found) {
+            inactiveState = found.state;
+            break;
+          }
+          offset = listed.nextOffset;
+        }
+        if (inactiveState === "disabled" || inactiveState === "unavailable") {
+          throw new InputError(
+            `Configured FUNISHMENTS_PLURNK_PERSONA '${this.#persona}' is ${inactiveState} in workspace personas.`,
+          );
+        }
         throw new InputError(
           `Configured FUNISHMENTS_PLURNK_PERSONA '${this.#persona}' was not found in workspace personas.`,
         );
       }
-      if (matchedPersona.state === "disabled" || matchedPersona.state === "unavailable") {
-        throw new InputError(
-          `Configured FUNISHMENTS_PLURNK_PERSONA '${this.#persona}' is ${matchedPersona.state} in workspace personas.`,
-        );
-      }
+      this.#personaProfile = matchedProfile;
       try {
         await this.#client.action("workspace.config.set", {
           ...target,
@@ -509,6 +590,7 @@ export class InMemoryPlurnkWorkspace implements PlurnkWorkspace {
   readonly #timeZone: string;
   readonly #functionality: ScheduleFunctionality;
   readonly #reviewEvents: PlurnkScheduleReviewWakeEvent[] = [];
+  readonly #scheduleWatchers = new Set<() => void>();
   readonly #sessionNames = new Set<string>(["assistant"]);
   readonly #timers = new Map<number, { id: number; callback: () => void; at: number }>();
   #nextTimerId = 1;
@@ -558,6 +640,7 @@ export class InMemoryPlurnkWorkspace implements PlurnkWorkspace {
         if (verb === "remove" && isRecord(params) && typeof params.alias === "string") {
           this.#definitions.delete(params.alias);
           await this.#resync();
+          this.#emitScheduleChanged();
         }
         return { status: 200, body: {} };
       },
@@ -612,6 +695,31 @@ export class InMemoryPlurnkWorkspace implements PlurnkWorkspace {
 
   get reviewEvents(): readonly PlurnkScheduleReviewWakeEvent[] {
     return this.#reviewEvents;
+  }
+
+  get personaProfile(): PersonaProfile | null {
+    return null;
+  }
+
+  #emitScheduleChanged(): void {
+    for (const listener of this.#scheduleWatchers) {
+      try {
+        listener();
+      } catch {
+        // Subscriber callback errors never break schedule watch fan-out.
+      }
+    }
+  }
+
+  watchSchedules(listener: () => void): () => void {
+    this.#scheduleWatchers.add(listener);
+    return () => {
+      this.#scheduleWatchers.delete(listener);
+    };
+  }
+
+  close(): void {
+    this.#scheduleWatchers.clear();
   }
 
   async ensureReady(): Promise<void> {
@@ -797,6 +905,7 @@ export class InMemoryPlurnkWorkspace implements PlurnkWorkspace {
         enabled: true,
       });
       await this.#resync(alias);
+      this.#emitScheduleChanged();
     } catch (error) {
       if (error instanceof ScheduleFunctionalityError) {
         mapPlurnkError(error);
@@ -831,6 +940,7 @@ export class InMemoryPlurnkWorkspace implements PlurnkWorkspace {
         definition: admitted.definition,
       });
       await this.#resync(alias);
+      this.#emitScheduleChanged();
     } catch (error) {
       mapPlurnkError(error);
     }
@@ -848,6 +958,7 @@ export class InMemoryPlurnkWorkspace implements PlurnkWorkspace {
       this.#functionality.assertActionAllowed("remove", alias, current, identity);
       this.#definitions.delete(alias);
       await this.#resync();
+      this.#emitScheduleChanged();
     } catch (error) {
       mapPlurnkError(error);
     }
@@ -870,6 +981,7 @@ export class InMemoryPlurnkWorkspace implements PlurnkWorkspace {
         isAdmin: identity.isAdmin,
         ...(identity.actor ? { actor: identity.actor } : {}),
       });
+      this.#emitScheduleChanged();
       const formatEpoch = (ms: number | null): string | null =>
         ms === null
           ? null

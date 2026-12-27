@@ -57,6 +57,11 @@ export default interface ChatGateway {
     options?: { after?: string | null; before?: string | null; limit?: number },
   ): Promise<ChatPage>;
   send(member: Member, rawText: unknown): Promise<ChatTurn>;
+  sendEvent?(
+    member: Member,
+    rawText: unknown,
+    options: { source: string; messageId?: string },
+  ): Promise<void>;
   subscribe(member: Member, listener: (message: ChatMessage) => void): () => void;
   subscribeEvents?(member: Member, handlers: ChatStreamHandlers): () => void;
   isThinking?(member: Member): boolean;

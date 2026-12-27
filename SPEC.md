@@ -4,7 +4,7 @@
 
 Funishments is a self-hosted daily accountability, interactive study, and
 coaching application for a closed allowlisted roster, built as an idiomatic
-application over [Plurnk](https://github.com/plurnk/plurnk-service) ACP (`v14.5+`).
+application over [Plurnk](https://github.com/plurnk/plurnk-service) ACP (`v14.6+`).
 It is not a general calendar, multi-tenant SaaS, or role-hierarchy manager.
 Every obligation is scheduled by local calendar date in the configured IANA
 timezone (`FUNISHMENTS_TIME_ZONE`, defaulting to `UTC`), progresses from
@@ -156,9 +156,12 @@ Coaching session wakeups follow two non-overlapping paths:
   turn (with `submittedBy: acp://<subject>`, no synthetic user chat bubble, and
   outbound `done({ text })` replies routed back to the causal actor's thread).
 - Completing a Play deck owned by `session://<agent>` for the first time on an
-  occurrence sends the structured per-card attempt and dwell-time transcript
-  through `PlurnkActorSession` so the coach can inspect open-ended answers and,
-  when warranted, call `reopen_play_card`.
+  occurrence dispatches an actor-attributed application event turn
+  (`PlurnkActorSession.sendEvent` with `source: "funishments:///play/<alias>#completed"`
+  and `waitForReply: false`) carrying the structured per-card attempt and
+  dwell-time transcript—suppressing synthetic `"member"` chat bubbles while
+  preserving causal actor `thinking` state and routing any coaching reply (or
+  `reopen_play_card` explanation) back to that learner's isolated thread.
 - Human-owned obligations and human verifications stay on the board without
   waking the agent.
 
@@ -167,9 +170,11 @@ In `/chat`, `PlurnkChatGateway` wraps `@plurnk/plurnk-acp/client`'s
 
 - Opens the coaching session fail-closed with `delegateActor: true`,
   `visibility: "actor"`, `attenuate: true`, optional `FUNISHMENTS_PLURNK_PERSONA`
-  (validated against `workspace.personas.list` at boot and used to derive
-  default agent username, display name, and session name when explicit
-  `FUNISHMENTS_AGENT_*` / `FUNISHMENTS_PLURNK_SESSION` overrides are omitted),
+  (validated against prompt-confidential `client.personas.profiles` at boot and
+  used to hydrate default agent username, `PERSONA.md` `title` /
+  `metadata.funishments.{emoji, avatarUrl, sendIcon}`, and session name when
+  explicit `FUNISHMENTS_AGENT_*` / `FUNISHMENTS_PLURNK_SESSION` overrides are
+  omitted),
   reject-by-default ACP permission gating, and a default least-privilege
   capability ceiling (`entries:write`, `files:read`, `mcp`, `net:read`,
   `schedule:write` — granting virtual SQLite `workspace:///` entry authoring and
@@ -179,7 +184,9 @@ In `/chat`, `PlurnkChatGateway` wraps `@plurnk/plurnk-acp/client`'s
   with on-demand per-actor `/messages` log-coordinate cursor pagination, live
   `onState` per-actor thinking state, progressive-enhancement `plurnk.question`
   form elicitations (`POST /chat/elicitations/:elicitationId` with 1-tap
-  Dismiss), live SSE delta streaming (`/chat/stream`), and wake delta recovery.
+  Dismiss), passive `client.schedule.watch` (`schedule/changed` + `onResync`)
+  cross-device board refresh notifications, live SSE delta streaming
+  (`/chat/stream`), and wake delta recovery.
 - Renders classless HTML: `<figure><table>` responsive GFM tables, KaTeX MathML,
   classless inline Mermaid SVGs, native `ActorMessageAttachment` figures,
   authenticated `/skills/media/:skill/*` skill assets (falling back to Plurnk

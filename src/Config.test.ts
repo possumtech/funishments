@@ -95,6 +95,64 @@ describe("Config", () => {
     assert.equal(overridden.plurnk.session, "2#tutor");
   });
 
+  test("hydrates agent presentation from PersonaProfile while honoring explicit env overrides", () => {
+    const base = Config.from({
+      ...VALID,
+      FUNISHMENTS_PLURNK_PERSONA: "study-coach",
+    });
+    const hydrated = base.withPersonaProfile({
+      name: "study-coach",
+      title: "Study Owl",
+      description: "Family coach",
+      metadata: {
+        funishments: {
+          emoji: "🦉",
+          avatarUrl: "/personas/study-owl.svg",
+          sendIcon: "➤",
+        },
+      },
+    });
+    assert.equal(hydrated.agent.displayName, "Study Owl");
+    assert.equal(hydrated.agent.emoji, "🦉");
+    assert.equal(hydrated.agent.avatarUrl, "/personas/study-owl.svg");
+    assert.equal(hydrated.agent.sendIcon, "➤");
+
+    const unsafeAvatar = base.withPersonaProfile({
+      name: "study-coach",
+      description: "Family coach",
+      metadata: {
+        funishments: {
+          avatarUrl: "//evil.example.com/spoof.png",
+        },
+      },
+    });
+    assert.equal(unsafeAvatar.agent.avatarUrl, "/agent.svg");
+
+    const envLocked = Config.from({
+      ...VALID,
+      FUNISHMENTS_PLURNK_PERSONA: "study-coach",
+      FUNISHMENTS_AGENT_NAME: "Pinned Name",
+      FUNISHMENTS_AGENT_EMOJI: "🧭",
+      FUNISHMENTS_AGENT_AVATAR_URL: "/pinned.svg",
+      FUNISHMENTS_AGENT_SEND_ICON: "→",
+    }).withPersonaProfile({
+      name: "study-coach",
+      title: "Study Owl",
+      description: "Family coach",
+      metadata: {
+        funishments: {
+          emoji: "🦉",
+          avatarUrl: "/personas/study-owl.svg",
+          sendIcon: "➤",
+        },
+      },
+    });
+    assert.equal(envLocked.agent.displayName, "Pinned Name");
+    assert.equal(envLocked.agent.emoji, "🧭");
+    assert.equal(envLocked.agent.avatarUrl, "/pinned.svg");
+    assert.equal(envLocked.agent.sendIcon, "→");
+  });
+
   test("forbids test authentication in production", () => {
     assert.throws(() => Config.from({ ...VALID, FUNISHMENTS_TEST_AUTH: "1" }), InputError);
   });
