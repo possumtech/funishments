@@ -1252,18 +1252,40 @@ describe("composed application", () => {
     const tempDir = await mkdtemp(join(tmpdir(), "funishments-cutover-"));
     const dbFile = join(tempDir, "migrated.db");
     try {
-      const migrationsOnlyDb = await SqlRite.open({
+      const v2MigrationsDir = join(tempDir, "migrations-v2");
+      await mkdir(v2MigrationsDir, { recursive: true });
+      await writeFile(
+        join(v2MigrationsDir, "001-initial.sql"),
+        await readFile(resolve("migrations/001-initial.sql"), "utf8"),
+      );
+      await writeFile(
+        join(v2MigrationsDir, "002-plurnk-native.sql"),
+        await readFile(resolve("migrations/002-plurnk-native.sql"), "utf8"),
+      );
+      const v2BootedDb = await SqlRite.open({
         path: dbFile,
-        dir: ["migrations"],
+        dir: [v2MigrationsDir, "src"],
         enableForeignKeyConstraints: true,
       });
-      await migrationsOnlyDb.close();
+      await v2BootedDb.upsertTaskPlayArtifact.run({
+        taskAlias: "legacy-play-deck",
+        content: "## Pre-v3 Card\n\nExisting deck preserved across 003 migration.",
+      });
+      await v2BootedDb.close();
 
       const reopenedDb = await SqlRite.open({
         path: dbFile,
         dir: ["migrations", "src"],
         enableForeignKeyConstraints: true,
         readers: 1,
+      });
+      const preservedArtifact = await reopenedDb.getTaskPlayArtifact.get({
+        taskAlias: "legacy-play-deck",
+      });
+      assert.match(String(preservedArtifact?.content ?? ""), /Existing deck preserved across 003/u);
+      await reopenedDb.upsertTaskPlayArtifact.run({
+        taskAlias: "legacy-play-deck",
+        content: `## Upgraded Deck\n\n${"a".repeat(45_000)}`,
       });
       const customConfig = Config.from({
         NODE_ENV: "test",

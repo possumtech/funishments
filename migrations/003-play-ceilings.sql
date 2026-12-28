@@ -1,4 +1,17 @@
 -- MIGRATE: 3 playCeilings
+DROP TRIGGER IF EXISTS upsert_reward_payout_mutation_insert;
+DROP VIEW IF EXISTS upsert_reward_payout_mutation;
+DROP TRIGGER IF EXISTS play_attempt_mutation_insert;
+DROP VIEW IF EXISTS play_attempt_mutation;
+DROP TRIGGER IF EXISTS reopen_play_card_mutation_insert;
+DROP VIEW IF EXISTS reopen_play_card_mutation;
+DROP TRIGGER IF EXISTS reset_play_mutation_insert;
+DROP VIEW IF EXISTS reset_play_mutation;
+DROP TRIGGER IF EXISTS uncomplete_task_mutation_insert;
+DROP VIEW IF EXISTS uncomplete_task_mutation;
+DROP TRIGGER IF EXISTS delete_task_app_state_mutation_insert;
+DROP VIEW IF EXISTS delete_task_app_state_mutation;
+
 CREATE TABLE task_play_artifacts_v3 (
   task_alias TEXT PRIMARY KEY CHECK (length(task_alias) BETWEEN 1 AND 128),
   content TEXT NOT NULL CHECK (length(trim(content)) BETWEEN 1 AND 256000),
