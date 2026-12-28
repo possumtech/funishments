@@ -115,7 +115,6 @@ describe("composed application", () => {
   let server: Server;
   let stopSessionStore: () => void;
   let baseUrl: string;
-  let extraSkillsDir: string;
 
   async function restartWithIdentity(
     profile: IdentityProfile,
@@ -143,7 +142,6 @@ describe("composed application", () => {
       db,
       identityProvider: provider,
       planner,
-      skillsDir: extraSkillsDir,
     });
     stopSessionStore = () => composed.sessionStore.stop();
     server = createServer(composed.app);
@@ -152,26 +150,6 @@ describe("composed application", () => {
   }
 
   beforeEach(async () => {
-    extraSkillsDir = await mkdtemp(join(tmpdir(), "funishments-skills-"));
-    await mkdir(join(extraSkillsDir, "botany", "figures"), { recursive: true });
-    await writeFile(
-      join(extraSkillsDir, "botany", "SKILL.md"),
-      [
-        "---",
-        "name: botany",
-        "description: Reference diagrams for plant anatomy.",
-        "---",
-        "",
-        "# Botany Reference",
-        "",
-        "Embed `skill://botany/figures/leaf.svg` in Play reading passages.",
-        "",
-      ].join("\n"),
-    );
-    await writeFile(
-      join(extraSkillsDir, "botany", "figures", "leaf.svg"),
-      '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 8 8"><path d="M1 7L7 1"/></svg>',
-    );
     db = await SqlRite.open({
       path: ":memory:",
       dir: ["migrations", "src"],
@@ -197,7 +175,6 @@ describe("composed application", () => {
       db,
       identityProvider: null,
       planner,
-      skillsDir: extraSkillsDir,
     });
     stopSessionStore = () => composed.sessionStore.stop();
     server = createServer(composed.app);
@@ -208,7 +185,6 @@ describe("composed application", () => {
     stopSessionStore();
     await close(server);
     await db.close();
-    await rm(extraSkillsDir, { recursive: true, force: true });
   });
 
   test("one native-form list enforces assignee visibility and assigner completion", async () => {
@@ -618,10 +594,10 @@ describe("composed application", () => {
         "server advertises io.modelcontextprotocol/skills",
       );
       const listedSkills = await skillsClient.list();
-      assert.deepEqual(listedSkills.skills.map((skill) => skill.frontmatter.name).sort(), [
-        "botany",
-        "play",
-      ]);
+      assert.deepEqual(
+        listedSkills.skills.map((skill) => skill.frontmatter.name),
+        ["play"],
+      );
       const playSkillEntry = listedSkills.skills.find((skill) => skill.frontmatter.name === "play");
       assert.ok(playSkillEntry);
       const playManifest = await skillsClient.read(playSkillEntry);
@@ -853,25 +829,86 @@ describe("composed application", () => {
       );
       assert.equal(listedPlayTasks.tasks.length, 2);
 
-      const unauthedSkillMedia = await fetch(
-        new URL("/skills/media/botany/figures/leaf.svg", baseUrl),
-        { headers: { Accept: "application/json" } },
+      // Adult-scale (> 32k) Play deck, long (> 2k) <textarea> essay forwarded untruncated in #completed
+      // sendEvent, and detailed (> 1k) Markdown coaching feedback on reopen_play_card (#10):
+      const seminarPassage = `${"Thermodynamics and statistical mechanics seminar reference text. ".repeat(650)}\n`;
+      const seminarPlay = parseToolJson(
+        await client.callTool({
+          name: "set_play_deck",
+          arguments: {
+            alias: "thermo-seminar",
+            title: "Thermodynamics Seminar",
+            assignee: "acp://1002",
+            emoji: "🔬",
+            content: [
+              "### Seminar Reading",
+              seminarPassage,
+              "---",
+              "### Long-Form Synthesis",
+              "Write a comprehensive multi-paragraph synthesis:",
+              '<textarea placeholder="Full derivation..."></textarea>',
+            ].join("\n"),
+          },
+        }),
+      ).task;
+      assert.equal(seminarPlay.id, "thermo-seminar");
+
+      const seminarCard1Html = await (await bob.request("/play/thermo-seminar")).text();
+      assert.equal(
+        (
+          await bob.request("/play/thermo-seminar/attempt", {
+            method: "POST",
+            headers: { "Content-Type": "application/x-www-form-urlencoded" },
+            body: formBody({ _csrf: csrf(seminarCard1Html), submission: "continue" }),
+          })
+        ).status,
+        303,
       );
-      assert.equal(unauthedSkillMedia.status, 401);
+      const seminarCard2Html = await (await bob.request("/play/thermo-seminar")).text();
+      assert.match(seminarCard2Html, /maxlength="16000"/u);
+      const longEssay = `${"Paragraph of rigorous derivation. ".repeat(140)}TAIL_MARKER_4760`;
+      assert.ok(longEssay.length > 4_500);
+      assert.equal(
+        (
+          await bob.request("/play/thermo-seminar/attempt", {
+            method: "POST",
+            headers: { "Content-Type": "application/x-www-form-urlencoded" },
+            body: formBody({ _csrf: csrf(seminarCard2Html), submission: longEssay }),
+          })
+        ).status,
+        303,
+      );
+      const bobChatAfterSeminar = await (await bob.request("/chat/messages")).json();
+      assert.equal(bobChatAfterSeminar.messages.length, 2);
+      assert.match(
+        bobChatAfterSeminar.messages[1].text,
+        /TAIL_MARKER_4760/u,
+        "Play #completed sendEvent forwards full >2,000-character submission without client-side truncation",
+      );
 
-      const authedSkillMedia = await bob.request("/skills/media/botany/figures/leaf.svg");
-      assert.equal(authedSkillMedia.status, 200);
-      assert.match(authedSkillMedia.headers.get("content-type") ?? "", /^image\/svg\+xml/);
-      const skillEtag = authedSkillMedia.headers.get("etag");
-      assert.ok(skillEtag);
-      assert.ok(skillEtag.startsWith('"'));
-      assert.match(await authedSkillMedia.text(), /<path d="M1 7L7 1"\/>/);
+      const detailedCoachFeedback = `### Detailed Coach Rubric\n\n${"Expand on the microcanonical ensemble boundary assumptions. ".repeat(45)}`;
+      assert.ok(detailedCoachFeedback.length > 2_500);
+      const reopenedSeminar = parseToolJson(
+        await client.callTool({
+          name: "reopen_play_card",
+          arguments: {
+            alias: "thermo-seminar",
+            cardNumber: 2,
+            feedback: detailedCoachFeedback,
+          },
+        }),
+      );
+      assert.equal(reopenedSeminar.task.verifiedToday, false);
+      const reopenedSeminarHtml = await (await bob.request("/play/thermo-seminar")).text();
+      assert.match(reopenedSeminarHtml, /Detailed Coach Rubric/u);
 
-      const cachedSkillMedia = await bob.request("/skills/media/botany/figures/leaf.svg", {
-        headers: { "If-None-Match": skillEtag },
-      });
-      assert.equal(cachedSkillMedia.status, 304);
-      assert.equal(cachedSkillMedia.headers.get("etag"), skillEtag);
+      const listedPlayTasksAfterSeminar = parseToolJson(
+        await client.callTool({
+          name: "list_play_tasks",
+          arguments: { assignee: "acp://1002" },
+        }),
+      );
+      assert.equal(listedPlayTasksAfterSeminar.tasks.length, 3);
 
       const issuedToday = parseToolJson(
         await client.callTool({
@@ -928,7 +965,7 @@ describe("composed application", () => {
       const resourceBlock = resourceResult.contents[0];
       assert.ok(resourceBlock && "text" in resourceBlock);
       const snapshot = JSON.parse(resourceBlock.text);
-      assert.equal(snapshot.playTasks.length, 2);
+      assert.equal(snapshot.playTasks.length, 3);
       assert.equal(snapshot.rewardLedger.recipients[0].unsettledTotal, 450);
 
       const closeReadingTask = parseToolJson(
@@ -1396,7 +1433,6 @@ describe("composed application", () => {
         db: liveDb,
         identityProvider: null,
         planner: livePlanner,
-        skillsDir: extraSkillsDir,
       });
       const liveServer = createServer(composed.app);
       const liveUrl = await listen(liveServer);
@@ -1672,6 +1708,27 @@ describe("composed application", () => {
       );
 
       await mkdir(join(projectDir, ".agents", "personas", "coach"), { recursive: true });
+      await mkdir(join(projectDir, ".agents", "skills", "botany", "figures"), { recursive: true });
+      await writeFile(
+        join(projectDir, ".agents", "skills", "botany", "SKILL.md"),
+        [
+          "---",
+          "name: botany",
+          "description: Reference diagrams for plant anatomy.",
+          "---",
+          "",
+          "# Botany Reference",
+          "",
+          "Embed `skill://botany/figures/leaf.svg` in Play reading passages.",
+          "",
+        ].join("\n"),
+        "utf8",
+      );
+      await writeFile(
+        join(projectDir, ".agents", "skills", "botany", "figures", "leaf.svg"),
+        '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 8 8"><path d="M1 7L7 1"/></svg>',
+        "utf8",
+      );
       await writeFile(join(projectDir, "AGENTS.md"), "# Coaching Policy\nStay helpful.\n", "utf8");
       await writeFile(
         join(projectDir, "REWARDS.md"),
@@ -1831,7 +1888,6 @@ describe("composed application", () => {
         db: liveDb,
         identityProvider: null,
         planner: livePlanner,
-        skillsDir: extraSkillsDir,
       });
       const liveServer = createServer(composed.app);
       const liveUrl = await listen(liveServer);
@@ -2020,7 +2076,34 @@ describe("composed application", () => {
           "/chat/entries?target=workspace%3A%2F%2F%2Fcharts%2Flive-turn.svg",
         );
         assert.equal(chartRes.status, 200);
+        assert.equal(chartRes.headers.get("cache-control"), "private, no-cache");
+        assert.match(chartRes.headers.get("content-type") ?? "", /^image\/svg\+xml/);
         assert.match(await chartRes.text(), /<circle cx="4" cy="4" r="3"\/>/);
+
+        // Verify Plurnk-mounted `skill://` Deep Skill assets stream uniformly through `/chat/entries`
+        // with 401 auth gating, `Cache-Control: private, max-age=86400`, and `ETag` / `304` (#9)!
+        const unauthedSkillEntry = await fetch(
+          new URL("/chat/entries?target=skill%3A%2F%2Fbotany%2Ffigures%2Fleaf.svg", liveUrl),
+          { headers: { Accept: "application/json" } },
+        );
+        assert.equal(unauthedSkillEntry.status, 401);
+
+        const skillEntryRes = await bob.request(
+          "/chat/entries?target=skill%3A%2F%2Fbotany%2Ffigures%2Fleaf.svg",
+        );
+        assert.equal(skillEntryRes.status, 200);
+        assert.equal(skillEntryRes.headers.get("cache-control"), "private, max-age=86400");
+        assert.match(skillEntryRes.headers.get("content-type") ?? "", /^image\/svg\+xml/);
+        const skillEntryEtag = skillEntryRes.headers.get("etag");
+        assert.ok(skillEntryEtag);
+        assert.match(await skillEntryRes.text(), /<path d="M1 7L7 1"\/>/);
+
+        const cachedSkillEntryRes = await bob.request(
+          "/chat/entries?target=skill%3A%2F%2Fbotany%2Ffigures%2Fleaf.svg",
+          { headers: { "If-None-Match": skillEntryEtag } },
+        );
+        assert.equal(cachedSkillEntryRes.status, 304);
+        assert.equal(cachedSkillEntryRes.headers.get("etag"), skillEntryEtag);
 
         assert.equal(
           await readFile(join(projectDir, "REWARDS.md"), "utf8"),
@@ -2130,7 +2213,8 @@ describe("composed application", () => {
             "Play completion event reply never leaks into parent's thread",
           );
 
-          // Also verify silent `plurnk.done()` (`text: ""`) on `sendEvent` settles cleanly to idle!
+          // Also verify silent `plurnk.done()` (`text: ""`) on a large multi-line `sendEvent`
+          // transcript settles cleanly to idle AND lands bounded via Plurnk's BodyPreview (#1824)!
           const countBeforeSilent = postPlayHistory.messages.length;
           plurnkDaemon.enqueueToolTurn([
             {
@@ -2141,7 +2225,11 @@ describe("composed application", () => {
               },
             },
           ]);
-          await liveChat.sendEvent(scholar, "Routine practice telemetry", {
+          const largeEventTranscript = Array.from(
+            { length: 120 },
+            (_, idx) => `Card ${idx + 1}: Extended synthesis response line for BodyPreview check.`,
+          ).join("\n");
+          await liveChat.sendEvent(scholar, largeEventTranscript, {
             source: "funishments:///play/geometry-drill#telemetry",
           });
           const silentDeadline = Date.now() + 5_000;
@@ -2150,6 +2238,10 @@ describe("composed application", () => {
           }
           assert.equal(liveChat.isThinking(scholar), false);
           assert.equal((await liveChat.history(scholar)).messages.length, countBeforeSilent);
+          const eventPacketRaw = plurnkDaemon.llmTurns.at(-1)?.rawContent ?? "";
+          assert.match(eventPacketRaw, /"event":true/u);
+          assert.match(eventPacketRaw, /"preview":"<1,\d+> of 120 lines"/u);
+          assert.doesNotMatch(eventPacketRaw, /Card 120:/u);
         } finally {
           streamAbort.abort();
           await readerDone;

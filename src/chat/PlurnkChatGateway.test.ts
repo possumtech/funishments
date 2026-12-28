@@ -259,25 +259,32 @@ async function startMockPlurnkServer(
     const url = new URL(req.url ?? "/", `http://127.0.0.1:${boundPort}`);
     if (req.method === "GET" && url.pathname === "/acp/2/entries") {
       const target = url.searchParams.get("target") ?? "";
-      if (target !== "workspace:///charts/streak.svg") {
+      if (
+        target !== "workspace:///charts/streak.svg" &&
+        target !== "skill://scouts/rank/scout/square-knot.png"
+      ) {
         res.writeHead(404, { "content-type": "application/problem+json" });
         res.end(JSON.stringify({ status: 404, detail: "Not found" }));
         return;
       }
-      const etag = '"rev-streak-1"';
+      const isSkill = target.startsWith("skill://");
+      const rev = isSkill ? "rev-knot-1" : "rev-streak-1";
+      const etag = `"${rev}"`;
       const ifNoneMatch = req.headers["if-none-match"];
-      if (typeof ifNoneMatch === "string" && ifNoneMatch.includes("rev-streak-1")) {
-        res.writeHead(304, { etag, "x-plurnk-revision": "rev-streak-1" });
+      if (typeof ifNoneMatch === "string" && ifNoneMatch.includes(rev)) {
+        res.writeHead(304, { etag, "x-plurnk-revision": rev });
         res.end();
         return;
       }
       res.writeHead(200, {
-        "content-type": "image/svg+xml",
+        "content-type": isSkill ? "image/png" : "image/svg+xml",
         etag,
-        "x-plurnk-revision": "rev-streak-1",
+        "x-plurnk-revision": rev,
       });
       res.end(
-        '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 4 4"><rect width="4" height="4"/></svg>',
+        isSkill
+          ? Buffer.from([0x89, 0x50, 0x4e, 0x47])
+          : '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 4 4"><rect width="4" height="4"/></svg>',
       );
       return;
     }
@@ -1112,11 +1119,21 @@ describe("PlurnkChatGateway", () => {
     assert.equal(principalForMember({ ...ALICE, username: "Alice Member!" }), "Alice_Member");
     assert.equal(actorIdForMember({ ...ALICE, subject: "agent:inspector" }), "agent:inspector");
     assert.equal(actorIdForMember({ ...ALICE, subject: "bad/subject" }), "alice");
-    const gateway = new PlurnkChatGateway();
+    const mock = await startMockPlurnkServer();
+    const gateway = new PlurnkChatGateway({ baseUrl: mock.baseUrl, workspace: "2" });
     try {
       await assert.rejects(() => gateway.send(ALICE, "   "), InputError);
+      await assert.rejects(() => gateway.send(ALICE, "x".repeat(16_001)), InputError);
+      await assert.rejects(
+        () => gateway.sendEvent(ALICE, "   ", { source: "funishments:///play/essay#completed" }),
+        InputError,
+      );
+      await gateway.sendEvent(ALICE, "e".repeat(48_000), {
+        source: "funishments:///play/essay#completed",
+      });
     } finally {
       gateway.close();
+      await mock.close();
     }
   });
 
@@ -1400,11 +1417,25 @@ describe("PlurnkChatGateway", () => {
       const page = await gateway.history(ALICE);
       assert.equal(page.messages.length, 1);
       const html = page.messages[0]?.html ?? "";
-      assert.match(html, /src="\/skills\/media\/scouts\/rank\/scout\/square-knot\.png"/u);
+      assert.match(
+        html,
+        /src="\/chat\/entries\?target=skill%3A%2F%2Fscouts%2Frank%2Fscout%2Fsquare-knot\.png"/u,
+      );
       assert.match(
         html,
         /src="\/chat\/entries\?target=workspace%3A%2F%2F%2Fcharts%2Fstreak\.svg"/u,
       );
+
+      const skillEntry200 = await gateway.readWorkspaceEntry(
+        "skill://scouts/rank/scout/square-knot.png",
+      );
+      assert.equal(skillEntry200?.status, 200);
+      assert.equal(skillEntry200?.etag, '"rev-knot-1"');
+      const skillEntry304 = await gateway.readWorkspaceEntry(
+        "skill://scouts/rank/scout/square-knot.png",
+        { ifNoneMatch: skillEntry200?.etag },
+      );
+      assert.equal(skillEntry304?.status, 304);
 
       const entry200 = await gateway.readWorkspaceEntry("workspace:///charts/streak.svg");
       assert.equal(entry200?.status, 200);

@@ -73,10 +73,6 @@ export interface PlurnkConfiguration {
   readonly configured: boolean;
 }
 
-export interface MediaConfiguration {
-  readonly skillsDir: string | null;
-}
-
 export interface RewardConfiguration {
   readonly unit: string;
 }
@@ -301,7 +297,6 @@ export default class Config {
   readonly roblox: RobloxConfiguration | null;
   readonly agent: AgentConfiguration;
   readonly plurnk: PlurnkConfiguration;
-  readonly media: MediaConfiguration;
   readonly rewards: RewardConfiguration;
   readonly legal: LegalConfiguration;
   readonly testAuth: boolean;
@@ -320,7 +315,6 @@ export default class Config {
     agent: AgentConfiguration;
     agentOverrides: AgentEnvironmentOverrides;
     plurnk: PlurnkConfiguration;
-    media: MediaConfiguration;
     rewards: RewardConfiguration;
     legal: LegalConfiguration;
     testAuth: boolean;
@@ -337,7 +331,6 @@ export default class Config {
     this.agent = properties.agent;
     this.#agentOverrides = properties.agentOverrides;
     this.plurnk = properties.plurnk;
-    this.media = properties.media;
     this.rewards = properties.rewards;
     this.legal = properties.legal;
     this.testAuth = properties.testAuth;
@@ -408,7 +401,6 @@ export default class Config {
       }),
       agentOverrides: this.#agentOverrides,
       plurnk: this.plurnk,
-      media: this.media,
       rewards: this.rewards,
       legal: this.legal,
       testAuth: this.testAuth,
@@ -456,8 +448,6 @@ export default class Config {
     const plurnkToken = optional(environment, "FUNISHMENTS_PLURNK_TOKEN");
     const plurnkScopes = parsePlurnkScopes(optional(environment, "FUNISHMENTS_PLURNK_SCOPES"));
     const plurnkRoots = parsePlurnkRoots(optional(environment, "FUNISHMENTS_PLURNK_ROOTS"));
-    const rawSkillsDir = optional(environment, "FUNISHMENTS_SKILLS_DIR");
-    const skillsDir = rawSkillsDir ? resolve(rawSkillsDir) : null;
 
     const rewardUnit = optional(environment, "FUNISHMENTS_REWARD_UNIT") ?? "points";
     if (rewardUnit.length > 32) {
@@ -490,9 +480,6 @@ export default class Config {
         scopes: plurnkScopes,
         roots: plurnkRoots,
         configured: rawPlurnkUrl !== null,
-      }),
-      media: Object.freeze({
-        skillsDir,
       }),
       rewards: Object.freeze({
         unit: rewardUnit,

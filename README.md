@@ -40,22 +40,22 @@ progressively enhanced views on a single shell:
   `/messages` cursor pagination, live `onState` thinking indicators,
   progressive-enhancement `plurnk.question` elicitations, GFM `<figure><table>`
   rendering, KaTeX MathML, inline Mermaid SVG, native `ActorMessageAttachment`
-  support, and authenticated `/skills/media/:skill/*` and `/chat/entries` media
-  routes with `ETag` / `304` revalidation.
+  support, and authenticated `/chat/entries` (`skill://` and `workspace:///`)
+  media streaming with `ETag` / `304` revalidation.
 
 Funishments' Streamable HTTP MCP endpoint (`/mcp`) complements Plurnk's native
 `acp://*` actor directory and `plurnk.schedule` surface without duplicating
 general task or roster CRUD: it exposes `set_play_deck`, `get_play_task`,
 `list_play_tasks`, `reopen_play_card`, `get_reward_ledger`, `issue_reward`,
-resource `mcp:///play-and-rewards`, and SEP-2640 Agent Skills
-(`skill://play/SKILL.md` plus any skills mounted in `FUNISHMENTS_SKILLS_DIR`).
+resource `mcp:///play-and-rewards`, and SEP-2640 Agent Skill
+`skill://play/SKILL.md` (domain Deep Skills mount directly on `plurnk-service`).
 
 ## Requirements
 
 - Node.js `>= 26.0.0` (built-in `node:sqlite` + native TypeScript execution)
 - npm `>= 11.1.0`
 - A Roblox OAuth 2.0 application (`openid profile` scopes) for production sign-in
-- A running `plurnk-service` (`>= 14.7.0`) daemon when `FUNISHMENTS_PLURNK_URL`
+- A running `plurnk-service` (`>= 14.7.1`) daemon when `FUNISHMENTS_PLURNK_URL`
   is configured (omit `FUNISHMENTS_PLURNK_URL` in local standalone dev to use
   the in-process `@plurnk/plurnk-schedule` + loopback chat fallback)
 
@@ -122,7 +122,6 @@ Play decks.
 | `FUNISHMENTS_PLURNK_PERSONA` | No | — | Optional Plurnk workspace persona (`<plurnk_cwd>/.agents/personas/<name>/PERSONA.md`) validated via `client.personas.profiles` at boot to hydrate `title` / `metadata.funishments` and bind the coaching session |
 | `FUNISHMENTS_PLURNK_SCOPES` | No | `entries:write,files:read,mcp,net:read,schedule:write` | Monotonic session capability ceiling (`acp` forbidden; zero host `exec` and zero host-disk `files:write` by default) |
 | `FUNISHMENTS_PLURNK_ROOTS` | No | `project` | Per-workspace `PLURNK_SERVICE_ROOTS` ceiling isolating the app workspace from personal `~/.agents` configuration |
-| `FUNISHMENTS_SKILLS_DIR` | No | — | Optional directory of extra SEP-2640 skills and `/skills/media/:skill/*` assets |
 | `FUNISHMENTS_REWARD_UNIT` | No | `points` | Unit label for the SQLite reward ledger |
 | `FUNISHMENTS_OPERATOR_NAME` | No | `PossumTech Laboratories, LLC` | Operator entity rendered in `/legal/index.html` |
 | `FUNISHMENTS_CONTACT_EMAIL` | No | `possumtech@pm.me` | Contact address rendered in `/legal/index.html` |

@@ -23,7 +23,11 @@ import type {
   ChatStreamHandlers,
   ChatTurn,
 } from "./ChatGateway.ts";
-import { validateChatMessage } from "./LoopbackChatGateway.ts";
+import {
+  MAXIMUM_MESSAGE_LENGTH,
+  validateChatMessage,
+  validateEventMessage,
+} from "./LoopbackChatGateway.ts";
 import { createChatMessage, renderChatMessageHtml } from "./renderChatMessage.ts";
 
 export const DEFAULT_COACHING_SESSION_SCOPES: readonly string[] = DEFAULT_PLURNK_SCOPES;
@@ -44,8 +48,6 @@ const LOOP_CURSOR_RE = /^loop:([1-9]\d*)$/u;
 const POSITIVE_INT_RE = /^[1-9]\d*$/u;
 const UNNAMED_ACTORS = new Set(["", "operator", "anonymous", "client", "owner", "_plurnk"]);
 const IMAGE_ATTACHMENT_EXT = /\.(?:png|jpe?g|gif|webp|svg)(?:[?#].*)?$/iu;
-const SKILL_URI_RE =
-  /^skill:\/\/([a-z0-9][a-z0-9._-]{0,63})\/([A-Za-z0-9][A-Za-z0-9._/-]{0,239}\.(?:png|jpe?g|gif|webp|svg))$/iu;
 
 export interface PlurnkActorProfile {
   readonly id: string;
@@ -122,22 +124,16 @@ export function actorProfileForMember(member: Member): PlurnkActorProfile {
   return name ? { id, handle, name } : { id, handle };
 }
 
-function encodeSubpath(subpath: string): string {
-  return subpath
-    .split("/")
-    .map((segment) => encodeURIComponent(segment))
-    .join("/");
-}
-
 function formatAttachmentMarkdown(attachment: ActorMessageAttachment): string | null {
   const rawUri = attachment.uri.trim();
   if (!rawUri) return null;
 
   let proxiedHref: string | null = null;
-  const skillMatch = SKILL_URI_RE.exec(rawUri);
-  if (skillMatch?.[1] && skillMatch[2] && !skillMatch[2].includes("..")) {
-    proxiedHref = `/skills/media/${encodeURIComponent(skillMatch[1])}/${encodeSubpath(skillMatch[2])}`;
-  } else if (rawUri.startsWith("workspace:///") || rawUri.startsWith("skill://")) {
+  if (
+    (rawUri.startsWith("workspace:///") || rawUri.startsWith("skill://")) &&
+    !rawUri.includes("..") &&
+    !rawUri.includes("\\")
+  ) {
     proxiedHref = `/chat/entries?target=${encodeURIComponent(rawUri)}`;
   } else if (rawUri.startsWith("/") && !rawUri.startsWith("//")) {
     proxiedHref = rawUri;
@@ -643,7 +639,7 @@ export default class PlurnkChatGateway implements ChatGateway {
     rawText: unknown,
     options: { source: string; messageId?: string },
   ): Promise<void> {
-    const text = validateChatMessage(rawText);
+    const text = validateEventMessage(rawText);
     const profile = actorProfileForMember(member);
     this.#ensureInternalActorSubscription(profile);
     await this.#actorSession.sendEvent(profile, text, {
@@ -773,8 +769,8 @@ export default class PlurnkChatGateway implements ChatGateway {
         }
         continue;
       }
-      if (textValue.length > 2000) {
-        throw new InputError("Answer must contain 2,000 characters or fewer.");
+      if (textValue.length > MAXIMUM_MESSAGE_LENGTH) {
+        throw new InputError("Answer must contain 16,000 characters or fewer.");
       }
       content[field.name] = textValue;
     }

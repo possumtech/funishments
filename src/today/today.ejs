@@ -195,7 +195,7 @@
             name="field_<%= field.name %>"
             aria-label="<%= field.label || elicitation.message %>"
             placeholder="Your answer…"
-            maxlength="2000"
+            maxlength="16000"
             autocomplete="off"
             <% if (field.required) { %>required<% } %>
           >
@@ -242,7 +242,7 @@
         rows="1"
         aria-label="Message"
         placeholder="Message…"
-        maxlength="2000"
+        maxlength="16000"
         required
       ></textarea>
       <button id="chat-send" type="submit" data-chat-send data-bind="disabled:chat-disabled" aria-label="Send" title="Send">
@@ -411,7 +411,7 @@
             rows="3"
             aria-label="Your response"
             placeholder="<%= card.input.placeholder %>"
-            maxlength="2000"
+            maxlength="16000"
             required
           ><%= card.input.lastValue %></textarea>
           <% } else { %>
@@ -421,7 +421,7 @@
             value="<%= card.input ? card.input.lastValue : '' %>"
             aria-label="Your answer"
             placeholder="<%= card.input ? card.input.placeholder : 'Your answer…' %>"
-            maxlength="2000"
+            maxlength="16000"
             autocomplete="off"
             required
           >

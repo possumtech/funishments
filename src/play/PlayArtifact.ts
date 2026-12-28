@@ -1,9 +1,9 @@
 import { renderChatMessageHtml } from "../chat/renderChatMessage.ts";
 import { InputError } from "../errors.ts";
 
-export const MAXIMUM_PLAY_CONTENT_LENGTH = 32_000;
+export const MAXIMUM_PLAY_CONTENT_LENGTH = 256_000;
 export const MAXIMUM_PLAY_CARDS = 64;
-export const MAXIMUM_PLAY_SUBMISSION_LENGTH = 2_000;
+export const MAXIMUM_PLAY_SUBMISSION_LENGTH = 16_000;
 
 export interface PlayChoiceSpec {
   index: number;
@@ -489,8 +489,13 @@ export function evaluateCardSubmission(
     }
     const selectedChoices = [...selectedByIndex.values()].sort((a, b) => a.index - b.index);
     const submission = selectedChoices.map((choice) => choice.label).join(" | ");
-    if (!submission || submission.length > MAXIMUM_PLAY_SUBMISSION_LENGTH) {
-      throw new InputError("Please select from the available choices.");
+    if (!submission) {
+      throw new InputError("Please select at least one choice before submitting.");
+    }
+    if (submission.length > MAXIMUM_PLAY_SUBMISSION_LENGTH) {
+      throw new InputError(
+        `Submission must not exceed ${MAXIMUM_PLAY_SUBMISSION_LENGTH} characters.`,
+      );
     }
     const expectedIndices = card.choices
       .filter((choice) => choice.correct)
@@ -507,8 +512,13 @@ export function evaluateCardSubmission(
 
   const singleRaw = Array.isArray(rawSubmission) ? rawSubmission[0] : rawSubmission;
   const text = typeof singleRaw === "string" ? singleRaw.trim() : "";
-  if (!text || text.length > MAXIMUM_PLAY_SUBMISSION_LENGTH) {
+  if (!text) {
     throw new InputError("Please provide an answer before submitting.");
+  }
+  if (text.length > MAXIMUM_PLAY_SUBMISSION_LENGTH) {
+    throw new InputError(
+      `Submission must not exceed ${MAXIMUM_PLAY_SUBMISSION_LENGTH} characters.`,
+    );
   }
 
   if (card.kind === "reading") {

@@ -20,7 +20,6 @@ import type { ChatElicitation, ChatMessage } from "./chat/ChatGateway.ts";
 import LoopbackChatGateway from "./chat/LoopbackChatGateway.ts";
 import PlurnkChatGateway from "./chat/PlurnkChatGateway.ts";
 import { escapeHtml } from "./chat/renderChatMessage.ts";
-import { readSkillMediaFile } from "./chat/skillMedia.ts";
 import { AppError, AuthenticationError, NotFoundError } from "./errors.ts";
 import { randomEmoji } from "./items/Emoji.ts";
 import { parseItemForm, parseRecurrenceFields } from "./items/ItemForm.ts";
@@ -191,7 +190,7 @@ function buildPlayCompletionMessage(task: Task): string {
       }
     }
   }
-  return lines.join("\n").slice(0, 2000);
+  return lines.join("\n");
 }
 
 function isAgentAssigned(task: Task, agentSubject: string): boolean {
@@ -256,7 +255,6 @@ export default function createApp({
   db,
   identityProvider,
   planner,
-  skillsDir,
 }: {
   asset: Asset;
   chatGateway?: ChatGateway;
@@ -264,13 +262,11 @@ export default function createApp({
   db: SqlRite;
   identityProvider: IdentityProvider | null;
   planner: Planner;
-  skillsDir?: string | null;
 }): { app: Express; sessionStore: SqlriteSessionStore } {
   const app = express();
   const production = config.nodeEnv === "production";
   const cookieName = production ? "__Host-funishments" : "funishments.sid";
   const sessionStore = new SqlriteSessionStore({ db });
-  const resolvedSkillsDir = skillsDir === undefined ? config.media.skillsDir : skillsDir;
   const schemeCss = readFileSync(resolve(SCHEME_CSS_DIR, `${config.scheme}.css`), "utf8");
   const themeColor = extractThemeColor(schemeCss);
   const manifestTemplate = JSON.parse(readFileSync(MANIFEST_FILE, "utf8")) as Record<
@@ -386,11 +382,10 @@ export default function createApp({
     createFunishmentsMcpHandler({
       planner,
       sessionSecret: config.sessionSecret,
-      skillsDir: resolvedSkillsDir,
     }),
   );
 
-  app.use(express.urlencoded({ extended: false, limit: "32kb" }));
+  app.use(express.urlencoded({ extended: false, limit: "128kb" }));
   app.use(
     session({
       name: cookieName,
@@ -568,7 +563,9 @@ export default function createApp({
       throw new NotFoundError();
     }
     const headers: Record<string, string> = {
-      "Cache-Control": "private, no-cache",
+      "Cache-Control": target.startsWith("skill://")
+        ? "private, max-age=86400"
+        : "private, no-cache",
       "Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'; sandbox",
       "X-Content-Type-Options": "nosniff",
       ...(entry.etag ? { ETag: entry.etag } : {}),
@@ -582,73 +579,6 @@ export default function createApp({
       "Content-Type": entry.contentType,
     });
     response.send(entry.bytes);
-  });
-
-  app.get("/skills/media/:skill/*mediaPath", async (request, response) => {
-    member(response);
-    const ifNoneMatch = request.get("If-None-Match")?.trim() || null;
-    try {
-      const file = await readSkillMediaFile(
-        request.params.skill,
-        request.params.mediaPath,
-        resolvedSkillsDir,
-      );
-      const headers: Record<string, string> = {
-        "Cache-Control": "private, max-age=86400",
-        "Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'; sandbox",
-        ETag: file.etag,
-        "X-Content-Type-Options": "nosniff",
-      };
-      if (etagMatches(ifNoneMatch ?? undefined, file.etag)) {
-        response.set(headers).status(304).end();
-        return;
-      }
-      response.set({
-        ...headers,
-        "Content-Type": file.contentType,
-      });
-      response.send(file.bytes);
-      return;
-    } catch (localError) {
-      if (chatGateway instanceof PlurnkChatGateway) {
-        const skillName =
-          typeof request.params.skill === "string" ? request.params.skill.trim() : "";
-        const rawMediaPath = request.params.mediaPath;
-        const subpath = (
-          Array.isArray(rawMediaPath)
-            ? rawMediaPath.join("/")
-            : typeof rawMediaPath === "string"
-              ? rawMediaPath
-              : ""
-        )
-          .trim()
-          .replace(/^\/+/u, "");
-        if (skillName && subpath && !subpath.includes("..")) {
-          const remote = await chatGateway.readWorkspaceEntry(`skill://${skillName}/${subpath}`, {
-            ifNoneMatch,
-          });
-          if (remote) {
-            const headers: Record<string, string> = {
-              "Cache-Control": "private, max-age=86400",
-              "Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'; sandbox",
-              "X-Content-Type-Options": "nosniff",
-              ...(remote.etag ? { ETag: remote.etag } : {}),
-            };
-            if (remote.status === 304 || etagMatches(ifNoneMatch ?? undefined, remote.etag)) {
-              response.set(headers).status(304).end();
-              return;
-            }
-            response.set({
-              ...headers,
-              "Content-Type": remote.contentType,
-            });
-            response.send(remote.bytes);
-            return;
-          }
-        }
-      }
-      throw localError;
-    }
   });
 
   app.get("/chat/stream", async (request, response) => {

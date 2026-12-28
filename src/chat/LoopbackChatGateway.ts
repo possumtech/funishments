@@ -7,7 +7,7 @@ import { createChatMessage, renderChatMessageHtml } from "./renderChatMessage.ts
 
 const DEFAULT_PAGE_LIMIT = 20;
 const MAXIMUM_PAGE_LIMIT = 100;
-const MAXIMUM_MESSAGE_LENGTH = 2000;
+export const MAXIMUM_MESSAGE_LENGTH = 16_000;
 
 interface PersistedState {
   sequence: number;
@@ -17,7 +17,15 @@ interface PersistedState {
 export function validateChatMessage(rawText: unknown): string {
   const text = typeof rawText === "string" ? rawText.trim() : "";
   if (!text || text.length > MAXIMUM_MESSAGE_LENGTH) {
-    throw new InputError("Message must contain between 1 and 2,000 characters.");
+    throw new InputError("Message must contain between 1 and 16,000 characters.");
+  }
+  return text;
+}
+
+export function validateEventMessage(rawText: unknown): string {
+  const text = typeof rawText === "string" ? rawText.trim() : "";
+  if (!text) {
+    throw new InputError("Event message must be a non-empty string.");
   }
   return text;
 }
@@ -169,7 +177,7 @@ export default class LoopbackChatGateway implements ChatGateway {
     _options: { source: string; messageId?: string },
   ): Promise<void> {
     await this.#ensureLoaded();
-    const text = validateChatMessage(rawText);
+    const text = validateEventMessage(rawText);
     const replyText = (await this.#reply(member, text)).trim();
     if (!replyText) return;
     const thread = this.#threads.get(member.subject) ?? [];

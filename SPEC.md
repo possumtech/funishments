@@ -108,9 +108,11 @@ than maintaining shadow roster or task tables:
   automatic release when an unsettled schedule is removed), whereas settled
   payouts (`lastCompletedOn !== null`) remain durably recorded in
   `reward_payouts` after schedule retirement.
-- Optional Magic Markdown Play decks (`task_play_artifacts`) are authored and
-  updated over `/mcp` (`skill://play/SKILL.md`, `set_play_deck`) and rendered at
-  `/play/:alias`:
+- Optional Magic Markdown Play decks (`task_play_artifacts`, up to 256,000
+  characters per deck, up to 16,000 characters per learner submission, and up to
+  8,000 characters of Markdown coaching feedback on `reopen_play_card`) are
+  authored and updated over `/mcp` (`skill://play/SKILL.md`, `set_play_deck`)
+  and rendered at `/play/:alias`:
   - Question cards following a `reading` card expose the nearest preceding
     reading passage inside a collapsible `<details id="play-reference">` drawer.
   - Choice cards with two or more `[x]` choices and at least one `[ ]`
@@ -158,8 +160,8 @@ Coaching session wakeups follow two non-overlapping paths:
 - Completing a Play deck owned by `session://<agent>` for the first time on an
   occurrence dispatches an actor-attributed application event turn
   (`PlurnkActorSession.sendEvent` with `source: "funishments:///play/<alias>#completed"`
-  and `waitForReply: false`) carrying the structured per-card attempt and
-  dwell-time transcript—suppressing synthetic `"member"` chat bubbles while
+  and `waitForReply: false`) carrying the full lossless per-card attempt and
+  dwell-time transcript (leaving prompt lazy-loading and previews to Plurnk's VM)—suppressing synthetic `"member"` chat bubbles while
   preserving causal actor `thinking` state and routing any coaching reply (or
   `reopen_play_card` explanation) back to that learner's isolated thread.
 - Human-owned obligations and human verifications stay on the board without
@@ -188,11 +190,11 @@ In `/chat`, `PlurnkChatGateway` wraps `@plurnk/plurnk-acp/client`'s
   cross-device board refresh notifications, live SSE delta streaming
   (`/chat/stream`), and wake delta recovery.
 - Renders classless HTML: `<figure><table>` responsive GFM tables, KaTeX MathML,
-  classless inline Mermaid SVGs, native `ActorMessageAttachment` figures,
-  authenticated `/skills/media/:skill/*` skill assets (falling back to Plurnk
-  `readEntry("skill://...")`), and authenticated
-  `/chat/entries?target=workspace:///...` workspace entry proxying (rewritten
-  automatically from inline `workspace:///...` Markdown targets) with `ETag` /
+  classless inline Mermaid SVGs, native `ActorMessageAttachment` figures, and
+  authenticated `/chat/entries?target=...` media streaming for both `skill://...`
+  (`Cache-Control: private, max-age=86400`) and `workspace:///...`
+  (`Cache-Control: private, no-cache`) targets (rewritten automatically from
+  inline `skill://...` and `workspace:///...` Markdown URIs) with `ETag` /
   `304 Not Modified` revalidation.
 
 ## Identity and Authorization
@@ -216,9 +218,9 @@ all roster inspection and general obligation CRUD/settlement directly):
 - Admits direct loopback requests (`127.0.0.1` without forwarding headers) or
   requests carrying `Authorization: Bearer <FUNISHMENTS_SESSION_SECRET>`;
   rejects unauthenticated proxied requests with `401`.
-- Publishes SEP-2640 Agent Skills (`io.modelcontextprotocol/skills`), including
-  the built-in `skill://play/SKILL.md` deck authoring specification and any
-  additional skills mounted under `FUNISHMENTS_SKILLS_DIR`.
+- Publishes the built-in SEP-2640 Agent Skill `skill://play/SKILL.md`
+  (`io.modelcontextprotocol/skills`) defining the Play deck authoring grammar;
+  external domain Deep Skills mount directly on `plurnk-service`.
 - Exposes `set_play_deck`, `get_play_task`, `list_play_tasks`,
   `reopen_play_card`, `get_reward_ledger`, `issue_reward`,
   and snapshot resource `mcp:///play-and-rewards`.

@@ -2,17 +2,18 @@ import { createHash, timingSafeEqual } from "node:crypto";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { resolve } from "node:path";
 import { createMcpHandler, McpServer } from "@modelcontextprotocol/server";
-import {
-  type SkillCatalog,
-  type SkillFiles,
-  SkillsExtension,
-} from "@modelcontextprotocol/server/ext/skills";
-import { loadSkills, nodeSkillFiles } from "@modelcontextprotocol/server/ext/skills/node";
+import type { SkillCatalog } from "@modelcontextprotocol/server/ext/skills";
+import { loadSkills } from "@modelcontextprotocol/server/ext/skills/node";
 import type { RequestHandler } from "express";
 import { z } from "zod";
 import { AppError, InputError, NotFoundError } from "../errors.ts";
 import type Planner from "../planner/Planner.ts";
-import { MAX_REWARD_AMOUNT } from "../planner/Planner.ts";
+import {
+  MAX_REWARD_AMOUNT,
+  MAXIMUM_COACH_FEEDBACK_LENGTH,
+  MAXIMUM_NOTE_LENGTH,
+} from "../planner/Planner.ts";
+import { MAXIMUM_PLAY_CONTENT_LENGTH } from "../play/PlayArtifact.ts";
 import { SCHEDULE_ALIAS_PATTERN } from "../plurnk/PlurnkWorkspace.ts";
 import type { RecurrenceInput, Weekday } from "../recurrence/Recurrence.ts";
 
@@ -101,90 +102,15 @@ const RECURRENCE_SCHEMA = z
 
 const skillCatalogCache = new Map<string, Promise<SkillCatalog>>();
 
-function combineSkillFiles(primary: SkillFiles, secondary: SkillFiles): SkillFiles {
-  const ownerBySkill = new Map<string, SkillFiles>();
-  let initialized: Promise<void> | null = null;
-
-  const ensureOwners = (): Promise<void> => {
-    if (!initialized) {
-      initialized = (async () => {
-        const [primaryEntries, secondaryEntries] = await Promise.all([
-          primary.list(""),
-          secondary.list("").catch(() => []),
-        ]);
-        for (const entry of primaryEntries) {
-          if (entry.kind === "directory") ownerBySkill.set(entry.name, primary);
-        }
-        for (const entry of secondaryEntries) {
-          if (entry.kind === "directory" && !ownerBySkill.has(entry.name)) {
-            ownerBySkill.set(entry.name, secondary);
-          }
-        }
-      })();
-    }
-    return initialized;
-  };
-
-  const resolveOwner = async (relativePath: string): Promise<SkillFiles> => {
-    await ensureOwners();
-    const firstSegment = relativePath.split("/")[0] ?? "";
-    return ownerBySkill.get(firstSegment) ?? primary;
-  };
-
-  return {
-    async list(directory: string) {
-      if (directory === "") {
-        ownerBySkill.clear();
-        initialized = null;
-        const [primaryEntries, secondaryEntries] = await Promise.all([
-          primary.list(""),
-          secondary.list("").catch(() => []),
-        ]);
-        const merged = [...primaryEntries];
-        const seen = new Set(primaryEntries.map((entry) => entry.name));
-        for (const entry of primaryEntries) {
-          if (entry.kind === "directory") ownerBySkill.set(entry.name, primary);
-        }
-        for (const entry of secondaryEntries) {
-          if (!seen.has(entry.name)) {
-            seen.add(entry.name);
-            merged.push(entry);
-            if (entry.kind === "directory") ownerBySkill.set(entry.name, secondary);
-          }
-        }
-        initialized = Promise.resolve();
-        return merged;
-      }
-      const owner = await resolveOwner(directory);
-      return owner.list(directory);
-    },
-    async read(filePath: string) {
-      const owner = await resolveOwner(filePath);
-      return owner.read(filePath);
-    },
-  };
-}
-
 function loadCachedSkillCatalog(
   builtInSkillsDir: string = DEFAULT_MCP_SKILLS_DIR,
-  extraSkillsDir: string | null = null,
 ): Promise<SkillCatalog> {
   const normalizedBuiltIn = resolve(builtInSkillsDir);
-  const normalizedExtra = extraSkillsDir ? resolve(extraSkillsDir) : null;
-  const cacheKey =
-    normalizedExtra && normalizedExtra !== normalizedBuiltIn
-      ? `${normalizedBuiltIn}\0${normalizedExtra}`
-      : normalizedBuiltIn;
-  const cached = skillCatalogCache.get(cacheKey);
+  const cached = skillCatalogCache.get(normalizedBuiltIn);
   if (cached) return cached;
 
-  const loading =
-    normalizedExtra && normalizedExtra !== normalizedBuiltIn
-      ? SkillsExtension.load(
-          combineSkillFiles(nodeSkillFiles(normalizedBuiltIn), nodeSkillFiles(normalizedExtra)),
-        )
-      : loadSkills(normalizedBuiltIn);
-  skillCatalogCache.set(cacheKey, loading);
+  const loading = loadSkills(normalizedBuiltIn);
+  skillCatalogCache.set(normalizedBuiltIn, loading);
   return loading;
 }
 
@@ -339,15 +265,8 @@ function normalizeMcpStartsOn(startsOn: string | undefined, todayDate: string): 
   return trimmed;
 }
 
-export async function buildFunishmentsMcpServer(
-  planner: Planner,
-  {
-    skillsDir = null,
-  }: {
-    skillsDir?: string | null;
-  } = {},
-): Promise<McpServer> {
-  const skills = await loadCachedSkillCatalog(DEFAULT_MCP_SKILLS_DIR, skillsDir);
+export async function buildFunishmentsMcpServer(planner: Planner): Promise<McpServer> {
+  const skills = await loadCachedSkillCatalog(DEFAULT_MCP_SKILLS_DIR);
   const server = new McpServer(
     {
       name: "funishments",
@@ -381,7 +300,7 @@ export async function buildFunishmentsMcpServer(
           ),
         content: z
           .string()
-          .max(32000)
+          .max(MAXIMUM_PLAY_CONTENT_LENGTH)
           .nullable()
           .describe(
             'Magic Markdown body for the interactive Play deck (cards separated by `---`, reading passages, `- [x]`/`- [ ]` choices, `<input value="expected">`, `<textarea placeholder="..."></textarea>`), or `null` to remove the deck.',
@@ -405,7 +324,7 @@ export async function buildFunishmentsMcpServer(
           .describe("Optional single emoji badge when minting a new Plurnk schedule."),
         note: z
           .string()
-          .max(1000)
+          .max(MAXIMUM_NOTE_LENGTH)
           .nullable()
           .optional()
           .describe(
@@ -560,7 +479,7 @@ export async function buildFunishmentsMcpServer(
         feedback: z
           .string()
           .min(1)
-          .max(1000)
+          .max(MAXIMUM_COACH_FEEDBACK_LENGTH)
           .describe(
             "Coaching feedback Markdown displayed as an alert banner on the reopened card.",
           ),
@@ -648,7 +567,7 @@ export async function buildFunishmentsMcpServer(
           ),
         note: z
           .string()
-          .max(1000)
+          .max(MAXIMUM_NOTE_LENGTH)
           .nullable()
           .optional()
           .describe(
@@ -721,13 +640,11 @@ export async function buildFunishmentsMcpServer(
 export function createFunishmentsMcpHandler({
   planner,
   sessionSecret,
-  skillsDir = null,
 }: {
   planner: Planner;
   sessionSecret: string;
-  skillsDir?: string | null;
 }): RequestHandler {
-  const mcpHandler = createMcpHandler(() => buildFunishmentsMcpServer(planner, { skillsDir }));
+  const mcpHandler = createMcpHandler(() => buildFunishmentsMcpServer(planner));
 
   return async (request, response, next) => {
     try {

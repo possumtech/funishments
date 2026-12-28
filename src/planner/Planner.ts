@@ -394,7 +394,8 @@ function validateTitle(value: string): string {
   return title;
 }
 
-const MAXIMUM_NOTE_LENGTH = 1000;
+export const MAXIMUM_NOTE_LENGTH = 1000;
+export const MAXIMUM_COACH_FEEDBACK_LENGTH = 8000;
 
 function validateNote(value?: string | null): string | null {
   if (value === undefined || value === null) return null;
@@ -408,9 +409,9 @@ function validateNote(value?: string | null): string | null {
 
 function validateCoachFeedback(value: string): string {
   const feedback = value.replace(/\r\n?/gu, "\n").trim();
-  if (!feedback || feedback.length > MAXIMUM_NOTE_LENGTH) {
+  if (!feedback || feedback.length > MAXIMUM_COACH_FEEDBACK_LENGTH) {
     throw new InputError(
-      `Coach feedback must contain between 1 and ${MAXIMUM_NOTE_LENGTH} characters.`,
+      `Coach feedback must contain between 1 and ${MAXIMUM_COACH_FEEDBACK_LENGTH} characters.`,
     );
   }
   return feedback;

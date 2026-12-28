@@ -92,13 +92,6 @@ function sanitizeGfmHtmlFragment(rawHtml: string): string {
   return result;
 }
 
-function encodeSubpath(subpath: string): string {
-  return subpath
-    .split("/")
-    .map((segment) => encodeURIComponent(segment))
-    .join("/");
-}
-
 function isSafeWorkspaceEntryPath(entryPath: string): boolean {
   if (
     entryPath.length === 0 ||
@@ -127,12 +120,9 @@ function sanitizeHref(rawHref: string): string | null {
     }
     return null;
   }
-  const skillUriMatch =
-    /^skill:\/\/([a-z0-9][a-z0-9._-]{0,63})\/([A-Za-z0-9][A-Za-z0-9._/-]{0,239}\.(?:png|jpe?g|gif|webp|svg))$/iu.exec(
-      trimmed,
-    );
-  if (skillUriMatch?.[1] && skillUriMatch[2] && !skillUriMatch[2].includes("..")) {
-    return `/skills/media/${encodeURIComponent(skillUriMatch[1])}/${encodeSubpath(skillUriMatch[2])}`;
+  const skillUriMatch = /^skill:\/\/([a-z0-9][a-z0-9._-]{0,63})\/(.+)$/iu.exec(trimmed);
+  if (skillUriMatch?.[1] && skillUriMatch[2] && isSafeWorkspaceEntryPath(skillUriMatch[2])) {
+    return `/chat/entries?target=${encodeURIComponent(`skill://${skillUriMatch[1]}/${skillUriMatch[2]}`)}`;
   }
   if (trimmed.startsWith("/") && !trimmed.startsWith("//")) return trimmed;
   if (trimmed.startsWith("#")) return trimmed;

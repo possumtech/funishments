@@ -1,8 +1,11 @@
 import assert from "node:assert/strict";
 import { describe, test } from "node:test";
+import { InputError } from "../errors.ts";
 import {
   buildPlayState,
   evaluateCardSubmission,
+  MAXIMUM_PLAY_CONTENT_LENGTH,
+  MAXIMUM_PLAY_SUBMISSION_LENGTH,
   parsePlayDeck,
   validatePlayContent,
 } from "./PlayArtifact.ts";
@@ -275,5 +278,52 @@ describe("PlayArtifact", () => {
     assert.equal(reopenedState.activeCard?.index, 4);
     assert.equal(reopenedState.activeCard?.coachReopened, true);
     assert.match(reopenedState.activeCard?.feedbackHtml ?? "", /<em>radicle<\/em>/u);
+  });
+
+  test("supports adult-scale 256k decks, 16k textarea submissions, and distinct empty vs over-limit InputErrors", () => {
+    assert.equal(MAXIMUM_PLAY_CONTENT_LENGTH, 256_000);
+    assert.equal(MAXIMUM_PLAY_SUBMISSION_LENGTH, 16_000);
+
+    const longSection = `${"Detailed thermodynamics derivation and worked proof. ".repeat(900)}\n`;
+    const largeDeck = [
+      "## Reading: Statistical Mechanics Seminar",
+      longSection,
+      "---",
+      "## Synthesis: Partition Function Proof",
+      "Derive the canonical partition function and discuss its high-temperature limit:",
+      '<textarea placeholder="Write your full derivation..."></textarea>',
+    ].join("\n");
+    assert.ok(largeDeck.length > 45_000);
+
+    const validated = validatePlayContent(largeDeck);
+    assert.ok(validated);
+    const cards = parsePlayDeck(validated);
+    assert.equal(cards.length, 2);
+    const synthesisCard = cards[1];
+    assert.ok(synthesisCard);
+
+    const maxEssay = "a".repeat(MAXIMUM_PLAY_SUBMISSION_LENGTH);
+    assert.deepEqual(evaluateCardSubmission(synthesisCard, maxEssay), {
+      submission: maxEssay,
+      correct: true,
+    });
+
+    assert.throws(
+      () => evaluateCardSubmission(synthesisCard, "   "),
+      (err: unknown) =>
+        err instanceof InputError && err.message === "Please provide an answer before submitting.",
+    );
+    assert.throws(
+      () => evaluateCardSubmission(synthesisCard, "a".repeat(MAXIMUM_PLAY_SUBMISSION_LENGTH + 1)),
+      (err: unknown) =>
+        err instanceof InputError &&
+        err.message === `Submission must not exceed ${MAXIMUM_PLAY_SUBMISSION_LENGTH} characters.`,
+    );
+    assert.throws(
+      () => validatePlayContent("x".repeat(MAXIMUM_PLAY_CONTENT_LENGTH + 1)),
+      (err: unknown) =>
+        err instanceof InputError &&
+        err.message === `Play content must not exceed ${MAXIMUM_PLAY_CONTENT_LENGTH} characters.`,
+    );
   });
 });

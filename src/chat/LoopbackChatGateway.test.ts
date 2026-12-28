@@ -87,9 +87,22 @@ describe("LoopbackChatGateway", () => {
     }
   });
 
-  test("rejects blank or oversized messages", async () => {
+  test("rejects blank or oversized chat messages while accepting adult-scale chat and large event payloads", async () => {
     const gateway = new LoopbackChatGateway();
     await assert.rejects(() => gateway.send(ALICE, "   "), InputError);
-    await assert.rejects(() => gateway.send(ALICE, "x".repeat(2001)), InputError);
+    const maxChat = "x".repeat(16_000);
+    const turn = await gateway.send(ALICE, maxChat);
+    assert.equal(turn.memberMessage.text.length, 16_000);
+    await assert.rejects(() => gateway.send(ALICE, "x".repeat(16_001)), InputError);
+
+    await assert.rejects(
+      () => gateway.sendEvent(ALICE, "   ", { source: "funishments:///play/essay#completed" }),
+      InputError,
+    );
+    await gateway.sendEvent(ALICE, "e".repeat(48_000), {
+      source: "funishments:///play/essay#completed",
+    });
+    const history = await gateway.history(ALICE);
+    assert.ok(history.messages.some((m) => m.sender === "avatar" && m.text.length > 48_000));
   });
 });

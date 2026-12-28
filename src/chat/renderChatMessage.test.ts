@@ -111,24 +111,33 @@ describe("renderChatMessageHtml", () => {
     assert.doesNotMatch(html, /secret\.svg/u);
   });
 
-  test("rewrites skill://<skill>/<subpath> media URIs to /skills/media/<skill>/<subpath> while stripping standalone HTML comments", () => {
+  test("rewrites skill://<skill>/<subpath> URIs to authenticated /chat/entries targets while rejecting traversal and stripping standalone HTML comments", () => {
     const html = renderChatMessageHtml(
       [
         '![Field diagram](skill://botany/figures/fig1.webp "Field Botany (p. 83)")',
         '<!-- image-meta: {"file":"figures/fig1.webp","page":83} -->',
         "",
         "![Nested plots](skill://geometry/charts/p87-fig1.svg)",
+        "",
+        "[Chapter 1](skill://botany/chapters/01.md)",
+        "",
+        "![Traversal](skill://botany/../secret.svg)",
       ].join("\n"),
     );
 
     assert.match(
       html,
-      /<img src="\/skills\/media\/botany\/figures\/fig1\.webp" alt="Field diagram" title="Field Botany \(p\. 83\)">/u,
+      /<img src="\/chat\/entries\?target=skill%3A%2F%2Fbotany%2Ffigures%2Ffig1\.webp" alt="Field diagram" title="Field Botany \(p\. 83\)">/u,
     );
     assert.match(
       html,
-      /<img src="\/skills\/media\/geometry\/charts\/p87-fig1\.svg" alt="Nested plots">/u,
+      /<img src="\/chat\/entries\?target=skill%3A%2F%2Fgeometry%2Fcharts%2Fp87-fig1\.svg" alt="Nested plots">/u,
     );
+    assert.match(
+      html,
+      /<a href="\/chat\/entries\?target=skill%3A%2F%2Fbotany%2Fchapters%2F01\.md">Chapter 1<\/a>/u,
+    );
+    assert.doesNotMatch(html, /secret\.svg/u);
     assert.doesNotMatch(html, /image-meta/iu);
     assert.doesNotMatch(html, /&lt;!--/iu);
   });
