@@ -2,9 +2,19 @@
 
 Self-hosted daily accountability, interactive Magic Markdown **Play** decks, and
 per-member **Chat** coaching over Roblox OpenID Connect and
-[Plurnk](https://github.com/plurnk/plurnk-service) ACP (`v14.6+`).
+[Plurnk](https://github.com/plurnk/plurnk-service) ACP (`v14.7+`).
 
 The product and architecture specification is [SPEC.md](./SPEC.md).
+
+> [!TIP]
+> <a href="https://plurnk.github.io/plurnk-book/"><img src="https://plurnk.github.io/plurnk-book/cover/cover-ebook.png" alt="Practicing Plurnk cover" align="right" width="120"></a>
+>
+> **Featured in the free book — [Practicing Plurnk: Building Agentic Solutions with Plurnk](https://plurnk.github.io/plurnk-book/)** ([PDF & EPUB](https://github.com/plurnk/plurnk-book/releases/latest)), where Funishments is built chapter by chapter as the Part IV reference application—or mount the book directly as an Agent Skill (`skill://plurnk-book/`):
+>
+> ```sh
+> plurnk skills add plurnk-book https://github.com/plurnk/plurnk-book.git --ref skill
+> ```
+> <br clear="right">
 
 ## Overview
 
@@ -45,7 +55,7 @@ resource `mcp:///play-and-rewards`, and SEP-2640 Agent Skills
 - Node.js `>= 26.0.0` (built-in `node:sqlite` + native TypeScript execution)
 - npm `>= 11.1.0`
 - A Roblox OAuth 2.0 application (`openid profile` scopes) for production sign-in
-- A running `plurnk-service` (`>= 14.6.0`) daemon when `FUNISHMENTS_PLURNK_URL`
+- A running `plurnk-service` (`>= 14.7.0`) daemon when `FUNISHMENTS_PLURNK_URL`
   is configured (omit `FUNISHMENTS_PLURNK_URL` in local standalone dev to use
   the in-process `@plurnk/plurnk-schedule` + loopback chat fallback)
 
