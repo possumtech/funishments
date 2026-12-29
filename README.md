@@ -2,7 +2,7 @@
 
 Self-hosted daily accountability, interactive Magic Markdown **Play** decks, and
 per-member **Chat** coaching over Roblox OpenID Connect and
-[Plurnk](https://github.com/plurnk/plurnk-service) ACP (`v14.7+`).
+[Plurnk](https://github.com/plurnk/plurnk-service) ACP (`v14.9+`).
 
 The product and architecture specification is [SPEC.md](./SPEC.md).
 
@@ -55,7 +55,7 @@ resource `mcp:///play-and-rewards`, and SEP-2640 Agent Skill
 - Node.js `>= 26.0.0` (built-in `node:sqlite` + native TypeScript execution)
 - npm `>= 11.1.0`
 - A Roblox OAuth 2.0 application (`openid profile` scopes) for production sign-in
-- A running `plurnk-service` (`>= 14.7.1`) daemon when `FUNISHMENTS_PLURNK_URL`
+- A running `plurnk-service` (`>= 14.9.0`) daemon when `FUNISHMENTS_PLURNK_URL`
   is configured (omit `FUNISHMENTS_PLURNK_URL` in local standalone dev to use
   the in-process `@plurnk/plurnk-schedule` + loopback chat fallback)
 
