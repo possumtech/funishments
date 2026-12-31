@@ -77,8 +77,10 @@ function extractLatestTurnInput(
 
 export async function startTestPlurnkDaemon({
   timeZone = "UTC",
+  env: extraEnv = {},
 }: {
   timeZone?: string;
+  env?: Readonly<Record<string, string>>;
 } = {}): Promise<TestPlurnkDaemon> {
   const llmTurns: RecordedLlmTurn[] = [];
   const scriptedTurns: Array<readonly ScriptedToolCall[]> = [];
@@ -192,7 +194,11 @@ export async function startTestPlurnkDaemon({
   const serviceBin = resolve("node_modules/.bin/plurnk-service");
   const cleanEnv: NodeJS.ProcessEnv = { ...process.env };
   for (const key of Object.keys(cleanEnv)) {
-    if (key.startsWith("PLURNK_AUTH_") || key.startsWith("PLURNK_MCP_")) {
+    if (
+      key.startsWith("PLURNK_AUTH_") ||
+      key.startsWith("PLURNK_MCP_") ||
+      key.startsWith("PLURNK_SKILLS_")
+    ) {
       delete cleanEnv[key];
     }
   }
@@ -212,6 +218,7 @@ export async function startTestPlurnkDaemon({
         PLURNK_BASEURL_mock: `http://127.0.0.1:${llmPort}/v1`,
         PLURNK_MODEL: "mock",
         OPENAI_API_KEY: "test-key",
+        ...extraEnv,
       },
       readyTimeoutMs: 20_000,
       stopGraceMs: 5_000,

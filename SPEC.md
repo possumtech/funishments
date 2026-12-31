@@ -4,7 +4,7 @@
 
 Funishments is a self-hosted daily accountability, interactive study, and
 coaching application for a closed allowlisted roster, built as an idiomatic
-application over [Plurnk](https://github.com/plurnk/plurnk-service) ACP (`v14.10+`).
+application over [Plurnk](https://github.com/plurnk/plurnk-service) ACP (`v14.12+`).
 It is not a general calendar, multi-tenant SaaS, or role-hierarchy manager.
 Every obligation is scheduled by local calendar date in the configured IANA
 timezone (`FUNISHMENTS_TIME_ZONE`, defaulting to `UTC`), progresses from

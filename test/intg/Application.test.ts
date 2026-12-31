@@ -1492,6 +1492,21 @@ describe("composed application", () => {
         assert.equal(patchedParent?.displayName, "Parent Refreshed");
         assert.deepEqual(patchedParent?.["urn:funishments:scim"], { householdRole: "steward" });
 
+        // Verify Plurnk v14.11+ RFC 7644 SCIM 2.0 `/scim/v2/Users` HTTP endpoint over enrolled roster.
+        const boundWorkspaceId = boundSessionId.split("#", 1)[0];
+        const scimBase = plurnkDaemon.url.replace(/\/+$/u, "");
+        const scimListRes = await fetch(`${scimBase}/${boundWorkspaceId}/scim/v2/Users`);
+        assert.equal(scimListRes.status, 200);
+        assert.match(scimListRes.headers.get("content-type") ?? "", /^application\/scim\+json/u);
+        const scimListBody = (await scimListRes.json()) as {
+          totalResults?: number;
+          Resources?: Array<Record<string, unknown>>;
+        };
+        assert.equal(scimListBody.totalResults, 2);
+        const scimParent = scimListBody.Resources?.find((r) => r.id === "1001");
+        assert.equal(scimParent?.displayName, "Parent Refreshed");
+        assert.deepEqual(scimParent?.["urn:funishments:scim"], { householdRole: "steward" });
+
         // Agent creates an obligation on real Plurnk `workspace.schedule` (bare RFC 5545 DTSTART).
         const agentChore = await livePlanner.createTask({
           alias: "clean-workbench",
@@ -1708,9 +1723,40 @@ describe("composed application", () => {
   });
 
   test("enforces v14.4 exterior-actor confinement and mid-turn /mcp schedule re-entrancy (#1797, #1798, #1799)", async () => {
-    const plurnkDaemon = await startTestPlurnkDaemon({ timeZone: "UTC" });
     const tempDir = await mkdtemp(join(tmpdir(), "funishments-confinement-"));
     const projectDir = join(tempDir, "agent-project");
+    const hostSkillsDir = join(tempDir, "host-skills");
+    await mkdir(join(hostSkillsDir, "astronomy", "figures"), { recursive: true });
+    await writeFile(
+      join(hostSkillsDir, "astronomy", "SKILL.md"),
+      "---\nname: astronomy\ndescription: Opt-in host astronomy charts.\n---\n\n# Astronomy\n",
+      "utf8",
+    );
+    await writeFile(
+      join(hostSkillsDir, "astronomy", "figures", "star.svg"),
+      '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 8 8"><polygon points="4,0 8,8 0,8"/></svg>',
+      "utf8",
+    );
+    await mkdir(join(hostSkillsDir, "unselected", "figures"), { recursive: true });
+    await writeFile(
+      join(hostSkillsDir, "unselected", "SKILL.md"),
+      "---\nname: unselected\ndescription: Dormant opt-in host skill.\n---\n\n# Unselected\n",
+      "utf8",
+    );
+    await writeFile(
+      join(hostSkillsDir, "unselected", "figures", "hidden.svg"),
+      '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 8 8"><rect width="8" height="8"/></svg>',
+      "utf8",
+    );
+    const plurnkDaemon = await startTestPlurnkDaemon({
+      timeZone: "UTC",
+      env: {
+        PLURNK_SKILLS_astronomy: JSON.stringify({ source: join(hostSkillsDir, "astronomy") }),
+        PLURNK_SKILLS_astronomy_ENABLED: "opt-in",
+        PLURNK_SKILLS_unselected: JSON.stringify({ source: join(hostSkillsDir, "unselected") }),
+        PLURNK_SKILLS_unselected_ENABLED: "opt-in",
+      },
+    });
 
     try {
       // Plant a personal host MCP server in global ~/.agents/mcp.json (HOME = plurnkDaemon.stateRoot)
@@ -1771,6 +1817,7 @@ describe("composed application", () => {
           "mcp:",
           "  - funishments",
           "skills:",
+          "  - astronomy",
           "  - botany",
           "  - play",
           "scopes:",
@@ -2131,6 +2178,20 @@ describe("composed application", () => {
         );
         assert.equal(cachedSkillEntryRes.status, 304);
         assert.equal(cachedSkillEntryRes.headers.get("etag"), skillEntryEtag);
+
+        // Verify v14.12+ host `opt-in` Deep Skills selected by PERSONA.md (`astronomy`) stream via
+        // `/chat/entries` while unselected `opt-in` skills (`unselected`) remain dormant (`404`)!
+        const optInSkillRes = await bob.request(
+          "/chat/entries?target=skill%3A%2F%2Fastronomy%2Ffigures%2Fstar.svg",
+        );
+        assert.equal(optInSkillRes.status, 200);
+        assert.match(optInSkillRes.headers.get("content-type") ?? "", /^image\/svg\+xml/);
+        assert.match(await optInSkillRes.text(), /<polygon points="4,0 8,8 0,8"\/>/);
+
+        const unselectedOptInRes = await bob.request(
+          "/chat/entries?target=skill%3A%2F%2Funselected%2Ffigures%2Fhidden.svg",
+        );
+        assert.equal(unselectedOptInRes.status, 404);
 
         assert.equal(
           await readFile(join(projectDir, "REWARDS.md"), "utf8"),
